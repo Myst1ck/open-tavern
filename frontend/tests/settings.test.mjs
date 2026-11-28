@@ -21,8 +21,8 @@ const { request, prepareRequest } = await import("../src/api/http.ts");
 const DEFAULT_V2 = {
   version: 2,
   theme: "dark",
-  text: { provider: "server", model: "", apiKey: "", baseUrl: "" },
-  image: { provider: "off", model: "", apiKey: "" },
+  text: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+  image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
 };
 
 beforeEach(() => {
@@ -44,23 +44,78 @@ describe("loadSettings", () => {
     assert.deepEqual(loadSettings(), DEFAULT_V2);
   });
 
-  it("migrates non-empty flat {apiKey, baseUrl, model} faithfully", () => {
+  it("migrates V2 server provider to local with default base URL", () => {
+    store.set("open-tavern-settings", JSON.stringify({
+      version: 2,
+      theme: "dark",
+      text: { provider: "server", model: "gpt-4o", apiKey: "sk-hidden", baseUrl: "http://x" },
+      image: { provider: "off", model: "", apiKey: "" },
+    }));
+    assert.deepEqual(loadSettings(), {
+      version: 2,
+      theme: "dark",
+      text: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
+    });
+  });
+
+  it("migrates V2 legacy provider with local base URL to local", () => {
+    store.set("open-tavern-settings", JSON.stringify({
+      version: 2,
+      theme: "dark",
+      text: { provider: "legacy", model: "llama3", apiKey: "sk-local", baseUrl: "http://huginn:8000/v1" },
+      image: { provider: "off", model: "", apiKey: "" },
+    }));
+    assert.deepEqual(loadSettings(), {
+      version: 2,
+      theme: "dark",
+      text: { provider: "local", model: "llama3", apiKey: "sk-local", baseUrl: "http://huginn:8000/v1" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
+    });
+  });
+
+  it("migrates V2 legacy provider with openrouter host to openrouter", () => {
+    store.set("open-tavern-settings", JSON.stringify({
+      version: 2,
+      theme: "dark",
+      text: { provider: "legacy", model: "openai/gpt-4o-mini", apiKey: "sk-or-x", baseUrl: "https://openrouter.ai/api/v1" },
+      image: { provider: "off", model: "", apiKey: "" },
+    }));
+    assert.deepEqual(loadSettings(), {
+      version: 2,
+      theme: "dark",
+      text: { provider: "openrouter", model: "openai/gpt-4o-mini", apiKey: "sk-or-x", baseUrl: "" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
+    });
+  });
+
+  it("migrates V1 flat {apiKey, baseUrl, model} faithfully", () => {
     store.set("open-tavern-settings", JSON.stringify({ apiKey: "sk-flat", baseUrl: "http://localhost:11434/v1", model: "llama3" }));
     assert.deepEqual(loadSettings(), {
       version: 2,
       theme: "dark",
-      text: { provider: "legacy", apiKey: "sk-flat", baseUrl: "http://localhost:11434/v1", model: "llama3" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "local", apiKey: "sk-flat", baseUrl: "http://localhost:11434/v1", model: "llama3" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
   });
 
-  it("migrates flat with only some fields, preserving what exists", () => {
+  it("migrates V1 flat with only an API key to openai", () => {
     store.set("open-tavern-settings", JSON.stringify({ apiKey: "sk-only" }));
     assert.deepEqual(loadSettings(), {
       version: 2,
       theme: "dark",
-      text: { provider: "legacy", apiKey: "sk-only", baseUrl: "", model: "" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "openai", apiKey: "sk-only", baseUrl: "", model: "" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
+    });
+  });
+
+  it("migrates V1 flat with sk-or- key to openrouter", () => {
+    store.set("open-tavern-settings", JSON.stringify({ apiKey: "sk-or-abc" }));
+    assert.deepEqual(loadSettings(), {
+      version: 2,
+      theme: "dark",
+      text: { provider: "openrouter", apiKey: "sk-or-abc", baseUrl: "", model: "" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
   });
 
@@ -75,7 +130,7 @@ describe("loadSettings", () => {
       version: 2,
       theme: "dark",
       text: { provider: "openai", model: "", apiKey: "sk-ok", baseUrl: "" },
-      image: { provider: "off", model: "m", apiKey: "k" },
+      image: { provider: "off", model: "m", apiKey: "k", baseUrl: "" },
     });
   });
 
@@ -91,39 +146,39 @@ describe("saveSettings", () => {
       version: 2,
       theme: "light",
       text: { provider: "openrouter", model: "m", apiKey: "sk-or", baseUrl: "" },
-      image: { provider: "openai", model: "dall-e-3", apiKey: "sk-img" },
+      image: { provider: "openai", model: "dall-e-3", apiKey: "sk-img", baseUrl: "" },
     };
     assert.equal(saveSettings(v2), true);
     assert.deepEqual(loadSettings(), v2);
     assert.deepEqual(settingsModule.cachedSettings, v2);
   });
 
-  it("normalizes branch-specific credentials before persisting", () => {
+  it("strips baseUrl for named providers before persisting", () => {
     const input = {
       version: 2,
       theme: "dark",
-      text: { provider: "server", model: "gpt-4o", apiKey: "sk-hidden", baseUrl: "http://localhost:11434/v1" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "openai", model: "gpt-4o", apiKey: "sk-hidden", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "openai", model: "m", apiKey: "k", baseUrl: "http://ignored" },
     };
     assert.equal(saveSettings(input), true);
     const stored = loadSettings();
-    assert.equal(stored.text.apiKey, "");
     assert.equal(stored.text.baseUrl, "");
+    assert.equal(stored.image.baseUrl, "");
     assert.equal(stored.text.model, "gpt-4o");
     assert.deepEqual(settingsModule.cachedSettings, stored);
   });
 
-  it("normalizes legacy provider: drops baseUrl for non-legacy and key for server", () => {
+  it("keeps baseUrl for local text and image providers", () => {
     const input = {
       version: 2,
       theme: "dark",
-      text: { provider: "openai", model: "m", apiKey: "sk-openai", baseUrl: "http://ignored" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://huginn:8000/v1" },
+      image: { provider: "local", model: "flux", apiKey: "", baseUrl: "http://huginn:8000/v1" },
     };
     assert.equal(saveSettings(input), true);
     const stored = loadSettings();
-    assert.equal(stored.text.baseUrl, "");
-    assert.equal(stored.text.apiKey, "sk-openai");
+    assert.equal(stored.text.baseUrl, "http://huginn:8000/v1");
+    assert.equal(stored.image.baseUrl, "http://huginn:8000/v1");
   });
 
   it("returns false and does not throw when storage is denied", () => {
@@ -138,29 +193,38 @@ describe("saveSettings", () => {
 });
 
 describe("settingsHeaders", () => {
-  it("server provider: only X-Model, never key/base-url/provider", () => {
+  it("local provider: X-Provider + X-Base-Url + X-Model + optional X-API-Key", () => {
     const h = settingsHeaders({
       version: 2, theme: "dark",
-      text: { provider: "server", model: "gpt-4o", apiKey: "sk-browser", baseUrl: "http://localhost:11434/v1" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "local", model: "llama3", apiKey: "sk-local", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
-    assert.deepEqual(h, { "X-Model": "gpt-4o" });
+    assert.deepEqual(h, {
+      "X-Provider": "local",
+      "X-API-Key": "sk-local",
+      "X-Model": "llama3",
+      "X-Base-Url": "http://localhost:11434/v1",
+    });
   });
 
-  it("server provider with no model: no headers", () => {
+  it("local provider with blank key: omits X-API-Key", () => {
     const h = settingsHeaders({
       version: 2, theme: "dark",
-      text: { provider: "server", model: "", apiKey: "sk-browser", baseUrl: "http://x" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
-    assert.deepEqual(h, {});
+    assert.deepEqual(h, {
+      "X-Provider": "local",
+      "X-Model": "llama3",
+      "X-Base-Url": "http://localhost:11434/v1",
+    });
   });
 
   it("openai provider: key + model + X-Provider, no base url", () => {
     const h = settingsHeaders({
       version: 2, theme: "dark",
       text: { provider: "openai", model: "gpt-4o", apiKey: "sk-openai", baseUrl: "http://ignored" },
-      image: { provider: "off", model: "", apiKey: "" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
     assert.deepEqual(h, { "X-API-Key": "sk-openai", "X-Model": "gpt-4o", "X-Provider": "openai" });
   });
@@ -169,27 +233,18 @@ describe("settingsHeaders", () => {
     const h = settingsHeaders({
       version: 2, theme: "dark",
       text: { provider: "openrouter", model: "m", apiKey: "sk-or", baseUrl: "" },
-      image: { provider: "off", model: "", apiKey: "" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
     assert.deepEqual(h, { "X-API-Key": "sk-or", "X-Model": "m", "X-Provider": "openrouter" });
-  });
-
-  it("legacy provider: key + model + base url, no X-Provider", () => {
-    const h = settingsHeaders({
-      version: 2, theme: "dark",
-      text: { provider: "legacy", model: "llama3", apiKey: "sk-local", baseUrl: "http://localhost:11434/v1" },
-      image: { provider: "off", model: "", apiKey: "" },
-    });
-    assert.deepEqual(h, { "X-API-Key": "sk-local", "X-Model": "llama3", "X-Base-Url": "http://localhost:11434/v1" });
   });
 
   it("omits empty values", () => {
     const h = settingsHeaders({
       version: 2, theme: "dark",
-      text: { provider: "legacy", model: "", apiKey: "", baseUrl: "" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "local", model: "", apiKey: "", baseUrl: "" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
-    assert.deepEqual(h, {});
+    assert.deepEqual(h, { "X-Provider": "local" });
   });
 });
 
@@ -198,7 +253,7 @@ describe("http request scoping", () => {
     saveSettings({
       version: 2, theme: "dark",
       text: { provider: "openai", model: "gpt-4o", apiKey: "sk-openai", baseUrl: "" },
-      image: { provider: "off", model: "", apiKey: "" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
     const seen = [];
     globalThis.fetch = async (url, init) => {
@@ -222,8 +277,8 @@ describe("http request scoping", () => {
   it("prepareRequest llm:true also applies headers", async () => {
     saveSettings({
       version: 2, theme: "dark",
-      text: { provider: "legacy", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
     let seenHeaders = null;
     globalThis.fetch = async (url, init) => {
@@ -238,7 +293,7 @@ describe("http request scoping", () => {
     }
     assert.equal(seenHeaders.get("X-Base-Url"), "http://localhost:11434/v1");
     assert.equal(seenHeaders.get("X-Model"), "llama3");
-    assert.equal(seenHeaders.get("X-Provider"), null);
+    assert.equal(seenHeaders.get("X-Provider"), "local");
   });
 });
 
@@ -246,17 +301,17 @@ describe("HTTP-invalid char sanitization", () => {
   it("settingsHeaders trims values and skips ones that are empty after sanitizing", () => {
     const h = settingsHeaders({
       version: 2, theme: "dark",
-      text: { provider: "legacy", model: "  llama3\n", apiKey: "sk-\x00key", baseUrl: "\r\n" },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: { provider: "local", model: "  llama3\n", apiKey: "sk-\x00key", baseUrl: "\r\n" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
-    assert.deepEqual(h, { "X-API-Key": "sk-key", "X-Model": "llama3" });
+    assert.deepEqual(h, { "X-Provider": "local", "X-API-Key": "sk-key", "X-Model": "llama3" });
   });
 
   it("loadSettings trims stored text fields", () => {
     store.set("open-tavern-settings", JSON.stringify({
       version: 2, theme: "dark",
-      text: { provider: "legacy", model: "  llama3  ", apiKey: "  sk-key  ", baseUrl: "  http://localhost:11434/v1  " },
-      image: { provider: "off", model: "  ", apiKey: "  " },
+      text: { provider: "local", model: "  llama3  ", apiKey: "  sk-key  ", baseUrl: "  http://localhost:11434/v1  " },
+      image: { provider: "off", model: "  ", apiKey: "  ", baseUrl: "  " },
     }));
     const s = loadSettings();
     assert.equal(s.text.model, "llama3");

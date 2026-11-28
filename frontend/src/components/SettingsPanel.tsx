@@ -1,6 +1,8 @@
 import { type FormEvent, useState } from "react";
 
 import {
+  DEFAULT_LOCAL_IMAGE_BASE_URL,
+  DEFAULT_LOCAL_TEXT_BASE_URL,
   type ImageProvider,
   sanitizeAscii,
   type TavernSettings,
@@ -15,30 +17,31 @@ interface SettingsPanelProps {
 }
 
 const TEXT_PROVIDER_OPTIONS: ReadonlyArray<{ value: TextProvider; label: string }> = [
-  { value: "server", label: "Server (env)" },
+  { value: "local", label: "Local (OpenAI-compatible)" },
   { value: "openai", label: "OpenAI" },
   { value: "openrouter", label: "OpenRouter" },
 ];
 
 const IMAGE_PROVIDER_OPTIONS: ReadonlyArray<{ value: ImageProvider; label: string }> = [
   { value: "off", label: "Off (disabled)" },
+  { value: "local", label: "Local (OpenAI-compatible)" },
   { value: "openai", label: "OpenAI" },
   { value: "openrouter", label: "OpenRouter" },
 ];
 
 const TEXT_PROVIDER_HELP: Record<string, string> = {
-  server:
-    "Uses the server's configured provider (OPENAI_BASE_URL) and its env-stored key. No browser key needed.",
+  local:
+    "Your own OpenAI-compatible server (Ollama, LM Studio, llama.cpp). No cost — your own hardware. Base URL must point at a loopback, LAN, or Tailscale host.",
   openai:
     "Fixed endpoint https://api.openai.com/v1. Pay-as-you-go, billed per token at OpenAI's rates. No browser key is sent to any other host.",
   openrouter:
     "Fixed endpoint https://openrouter.ai/api/v1. Pay-as-you-go, billed per token at OpenRouter's rates; model IDs are provider-prefixed (e.g. openai/gpt-4o-mini).",
-  legacy:
-    "Custom OpenAI-compatible endpoint (e.g. a local Ollama server). No cost — your own server. Legacy settings only; new setups should use Server, OpenAI or OpenRouter.",
 };
 
 const IMAGE_PROVIDER_HELP: Record<string, string> = {
   off: "Image generation is disabled. No requests are made.",
+  local:
+    "Your own OpenAI-compatible image server (Ollama, LM Studio, llama.cpp). No cost — your own hardware. Base URL must point at a loopback, LAN, or Tailscale host.",
   openai:
     "Fixed endpoint https://api.openai.com/v1. Pay-as-you-go, billed per image at OpenAI's rates.",
   openrouter:
@@ -46,21 +49,20 @@ const IMAGE_PROVIDER_HELP: Record<string, string> = {
 };
 
 const TEXT_MODEL_EXAMPLE: Record<string, string> = {
-  server: "gpt-4o-mini",
+  local: "llama3",
   openai: "gpt-4o-mini",
   openrouter: "openai/gpt-4o-mini",
-  legacy: "llama3",
 };
 
 const IMAGE_MODEL_EXAMPLE: Record<string, string> = {
+  local: "flux.1-schnell",
   openai: "gpt-image-1.5",
   openrouter: "bytedance-seed/seedream-4.5",
 };
 
 /**
  * Full-page settings sections: Appearance, Text generation, Image generation.
- * Independent provider/model/key per modality. Legacy custom endpoint is only
- * shown for migrated settings and cannot be created from the dropdown.
+ * Independent provider/model/key per modality.
  */
 export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
   const [draft, setDraft] = useState<TavernSettings>(initial);
@@ -113,7 +115,7 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
         provider,
         model: "",
         apiKey: "",
-        baseUrl: provider === "legacy" ? prev.text.baseUrl : "",
+        baseUrl: provider === "local" ? DEFAULT_LOCAL_TEXT_BASE_URL : "",
       },
     }));
   };
@@ -122,7 +124,12 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
     resetStatus();
     setDraft((prev) => ({
       ...prev,
-      image: { provider, model: "", apiKey: "" },
+      image: {
+        provider,
+        model: "",
+        apiKey: "",
+        baseUrl: provider === "local" ? DEFAULT_LOCAL_IMAGE_BASE_URL : "",
+      },
     }));
   };
 
@@ -130,18 +137,13 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
   const image = draft.image;
   const textNamed = text.provider === "openai" || text.provider === "openrouter";
   const imageNamed = image.provider === "openai" || image.provider === "openrouter";
-  const showLegacy = text.provider === "legacy";
-  const textProviderOptions = showLegacy
-    ? [...TEXT_PROVIDER_OPTIONS, { value: "legacy" as TextProvider, label: "Legacy (custom base URL)" }]
-    : TEXT_PROVIDER_OPTIONS;
 
   return (
     <div className="settings-page">
       <p className="settings-storage-warning" role="note">
         Browser storage: your API key is stored in this browser's localStorage
         (plaintext, this origin only) and sent with each request. The server
-        provider uses the server's env-configured key and never sees a browser
-        key.
+        never stores or sees your key.
       </p>
       <form onSubmit={handleSubmit} noValidate>
         <section className="settings-section" aria-labelledby="settings-appearance-heading">
@@ -169,11 +171,35 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
             value={text.provider}
             onChange={(event) => changeTextProvider(event.target.value as TextProvider)}
           >
-            {textProviderOptions.map((opt) => (
+            {TEXT_PROVIDER_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
           <p className="settings-help">{TEXT_PROVIDER_HELP[text.provider]}</p>
+
+          {text.provider === "local" && (
+            <>
+              <label htmlFor="settings-base-url">Base URL</label>
+              <input
+                id="settings-base-url"
+                type="text"
+                value={text.baseUrl}
+                onChange={(event) => updateText({ baseUrl: sanitizeAscii(event.target.value) })}
+                placeholder="http://localhost:11434/v1"
+                autoComplete="off"
+                required
+              />
+              <label htmlFor="settings-api-key">API key (optional)</label>
+              <input
+                id="settings-api-key"
+                type="password"
+                value={text.apiKey}
+                onChange={(event) => updateText({ apiKey: sanitizeAscii(event.target.value) })}
+                placeholder="sk-..."
+                autoComplete="off"
+              />
+            </>
+          )}
 
           {textNamed && (
             <>
@@ -192,29 +218,6 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
             </>
           )}
 
-          {text.provider === "legacy" && (
-            <>
-              <label htmlFor="settings-api-key">Legacy API key (optional)</label>
-              <input
-                id="settings-api-key"
-                type="password"
-                value={text.apiKey}
-                onChange={(event) => updateText({ apiKey: sanitizeAscii(event.target.value) })}
-                placeholder="sk-..."
-                autoComplete="off"
-              />
-              <label htmlFor="settings-base-url">Base URL</label>
-              <input
-                id="settings-base-url"
-                type="text"
-                value={text.baseUrl}
-                onChange={(event) => updateText({ baseUrl: sanitizeAscii(event.target.value) })}
-                placeholder="http://localhost:11434/v1"
-                autoComplete="off"
-              />
-            </>
-          )}
-
           <label htmlFor="settings-text-model">Model</label>
           <input
             id="settings-text-model"
@@ -223,11 +226,12 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
             onChange={(event) => updateText({ model: sanitizeAscii(event.target.value) })}
             placeholder={TEXT_MODEL_EXAMPLE[text.provider]}
             autoComplete="off"
+            required={text.provider === "local"}
           />
           <p className="settings-help">
             Manually entered model ID — e.g. <code>{TEXT_MODEL_EXAMPLE[text.provider]}</code>.{" "}
-            {text.provider === "server"
-              ? "Leave blank to use the server's configured model."
+            {text.provider === "local"
+              ? "Required for local servers."
               : "Leave blank to use the provider's default model."}
           </p>
           {errors.text && <p className="settings-error" role="alert">{errors.text}</p>}
@@ -247,6 +251,30 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
           </select>
           <p className="settings-help">{IMAGE_PROVIDER_HELP[image.provider]}</p>
 
+          {image.provider === "local" && (
+            <>
+              <label htmlFor="settings-image-base-url">Base URL</label>
+              <input
+                id="settings-image-base-url"
+                type="text"
+                value={image.baseUrl}
+                onChange={(event) => updateImage({ baseUrl: sanitizeAscii(event.target.value) })}
+                placeholder="http://localhost:8000/v1"
+                autoComplete="off"
+                required
+              />
+              <label htmlFor="settings-image-api-key">API key (optional)</label>
+              <input
+                id="settings-image-api-key"
+                type="password"
+                value={image.apiKey}
+                onChange={(event) => updateImage({ apiKey: sanitizeAscii(event.target.value) })}
+                placeholder="sk-..."
+                autoComplete="off"
+              />
+            </>
+          )}
+
           {imageNamed && (
             <>
               <label htmlFor="settings-image-api-key">
@@ -261,6 +289,11 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
                 autoComplete="off"
                 required
               />
+            </>
+          )}
+
+          {image.provider !== "off" && (
+            <>
               <label htmlFor="settings-image-model">Image model</label>
               <input
                 id="settings-image-model"

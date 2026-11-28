@@ -21,11 +21,13 @@ function render(image) {
   return renderToString(createElement(SceneIllustration, { image }));
 }
 
-const OPENAI = { provider: "openai", model: "gpt-image-1.5", apiKey: "sk-img" };
+const OPENAI = { provider: "openai", model: "gpt-image-1.5", apiKey: "sk-img", baseUrl: "" };
+
+const LOCAL = { provider: "local", model: "flux.1-schnell", apiKey: "", baseUrl: "http://localhost:8000/v1" };
 
 describe("SceneIllustration SSR render", () => {
   it("shows off notice when image provider is off", () => {
-    const html = render({ provider: "off", model: "", apiKey: "" });
+    const html = render({ provider: "off", model: "", apiKey: "", baseUrl: "" });
     assert.match(html, /disabled|off/i);
     assert.doesNotMatch(html, /id="scene-illustration-prompt"/);
   });
@@ -48,6 +50,12 @@ describe("SceneIllustration SSR render", () => {
     assert.match(html, /aria-busy="false"/);
     assert.match(html, /role="status"/);
     assert.match(html, /role="alert"/);
+  });
+
+  it("renders local provider note with no cost", () => {
+    const html = render(LOCAL);
+    assert.match(html, /local/i);
+    assert.match(html, /no cost/i);
   });
 
   it("renders a collapsible details wrapper", () => {

@@ -48,17 +48,15 @@ Set environment variables:
 
 | Variable        | Default                     | Description                       |
 |-----------------|-----------------------------|-----------------------------------|
-| `OPENAI_API_KEY`  | *(optional)*              | Server-default text-generation key. Optional — AI calls fail with 503 until set |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Server-default provider base URL. Env-only — `X-Base-Url` header not honored for named providers; honored only with a user key or a local/loopback URL (legacy clients) |
-| `OPENAI_MODEL`    | `gpt-4o-mini`             | Server-default model to call      |
 | `OPEN_TAVERN_DB`  | `open_tavern.db`          | SQLite file path (optional)       |
 | `OPEN_TAVERN_BIND_HOST` | `127.0.0.1`        | uvicorn bind host                 |
 | `OPEN_TAVERN_TRUST_PROXY` | *(unset)*         | `=1` trusts `X-Forwarded-For` for rate-limit client keys |
 
-The server env above is the **Server (env)** text provider. Named providers
-(OpenAI, OpenRouter) and image generation are configured per-browser in the
-Settings tab — see below. Named text providers require an API key and accept an
-optional model ID; named image providers require both a model ID and an API key.
+All LLM configuration is per-browser in the Settings tab (Local, OpenAI,
+OpenRouter) — the API routes never read `OPENAI_*` environment variables.
+Named text providers require an API key and accept an optional model ID; named
+image providers require both a model ID and an API key. Local providers
+(OpenAI-compatible) require a base URL and a model ID; the API key is optional.
 
 Run the backend:
 
@@ -88,7 +86,7 @@ docker compose up --build
 - Backend container binds `0.0.0.0` internally; host port binds the machine's Tailscale IP (`docker-compose.yml`) — reachable over Tailscale, not LAN. Substitute your own Tailscale IP (`tailscale ip -4`).
 - Non-root user, `restart: unless-stopped`, SQLite in `backend-data` volume.
 - Frontend waits on backend health (`depends_on: service_healthy`); backend `HEALTHCHECK` = `GET /sessions` (auth-exempt).
-- `OPENAI_API_KEY` optional — app starts without it; AI calls return 503 until set.
+- No API key is required to start — the app boots without any provider configured; AI calls return 503 until a provider is chosen in Settings.
 
 ## Manual play flow
 
@@ -122,28 +120,28 @@ generation**, **Image generation**.
 
 - **Appearance** — theme: `dark`, `light`, or `system` (follows the OS
   preference). Applied to the document root and the `theme-color` meta tag.
-- **Text generation** — provider: `Server (env)` (uses `OPENAI_BASE_URL` +
-  `OPENAI_API_KEY` from the environment; no browser key needed), `OpenAI`
-  (fixed `https://api.openai.com/v1`), `OpenRouter` (fixed
+- **Text generation** — provider: `Local (OpenAI-compatible)` (your own
+  endpoint, e.g. a local Ollama server — base URL must point at a loopback,
+  LAN, or Tailscale host; API key optional), `OpenAI` (fixed
+  `https://api.openai.com/v1`), or `OpenRouter` (fixed
   `https://openrouter.ai/api/v1`, provider-prefixed model IDs like
-  `openai/gpt-4o-mini`), or `Legacy` (custom OpenAI-compatible endpoint, e.g. a
-  local Ollama server — migrated settings only, not selectable in the dropdown).
-  Named providers require an API key; named text providers may omit the model
-  ID (the provider default is used). Legacy/local text requires nothing.
-- **Image generation** — provider: `Off` (default), `OpenAI`, or `OpenRouter`.
-  Off makes no requests. Named image providers require both an API key and a
-  model ID (e.g. `gpt-image-1.5`, `bytedance-seed/seedream-4.5`). Image
+  `openai/gpt-4o-mini`). Local text requires a base URL and a model ID (API
+  key optional); named providers require an API key and may omit the model ID
+  (the provider default is used).
+- **Image generation** — provider: `Off` (default), `Local (OpenAI-compatible)`
+  (your own image endpoint — base URL required, API key optional), `OpenAI`, or
+  `OpenRouter`. Off makes no requests. Local image requires a base URL and a
+  model ID (API key optional); named image providers require both an API key
+  and a model ID (e.g. `gpt-image-1.5`, `bytedance-seed/seedream-4.5`). Image
   generation is **manual prompt only**: type a prompt in the scene-illustration
   panel and click Generate — there is no auto-send to the transcript. Each
   generation may incur provider cost (billed per image at the provider's rates).
   Images are **not cached** by the browser or the server (`Cache-Control:
   no-store`); every Generate re-requests the provider.
-- **Key storage** — preset/provider keys are stored in the browser's
-  `localStorage` (`open-tavern-settings`, plaintext, per-origin). The server
-  env key lives in the backend environment and is never sent to the browser.
-  Legacy clients that already carry an `X-Base-Url` header keep working: the
-  URL is honored only when the request also carries its own `X-API-Key` or the
-  URL is local/loopback; named providers never accept a URL.
+- **Key storage** — provider keys are stored in the browser's `localStorage`
+  (`open-tavern-settings`, plaintext, per-origin). The server never stores or
+  sees your key. Local providers send `X-Base-Url` (loopback, LAN, or
+  Tailscale host) along with the key; named providers never accept a URL.
 
 ## Install as an app (PWA)
 

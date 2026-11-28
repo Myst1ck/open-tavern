@@ -1,14 +1,14 @@
 const SETTINGS_KEY = "open-tavern-settings";
 
 export type Theme = "dark" | "light" | "system";
-export type TextProvider = "server" | "openai" | "openrouter" | "legacy";
-export type ImageProvider = "off" | "openai" | "openrouter";
+export type TextProvider = "local" | "openai" | "openrouter";
+export type ImageProvider = "off" | "local" | "openai" | "openrouter";
 
 export interface TextSettings {
   provider: TextProvider;
   model: string;
   apiKey: string;
-  /** Legacy provider only: free-form base URL (e.g. local Ollama). */
+  /** Local provider only: OpenAI-compatible base URL (e.g. http://localhost:11434/v1). */
   baseUrl: string;
 }
 
@@ -16,6 +16,8 @@ export interface ImageSettings {
   provider: ImageProvider;
   model: string;
   apiKey: string;
+  /** Local provider only: OpenAI-compatible base URL. */
+  baseUrl: string;
 }
 
 export interface TavernSettings {
@@ -25,16 +27,19 @@ export interface TavernSettings {
   image: ImageSettings;
 }
 
+export const DEFAULT_LOCAL_TEXT_BASE_URL = "http://localhost:11434/v1";
+export const DEFAULT_LOCAL_IMAGE_BASE_URL = "http://localhost:8000/v1";
+
 export const DEFAULT_SETTINGS: TavernSettings = {
   version: 2,
   theme: "dark",
-  text: { provider: "server", model: "", apiKey: "", baseUrl: "" },
-  image: { provider: "off", model: "", apiKey: "" },
+  text: { provider: "local", model: "", apiKey: "", baseUrl: DEFAULT_LOCAL_TEXT_BASE_URL },
+  image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
 };
 
 const THEMES: readonly Theme[] = ["dark", "light", "system"];
-const TEXT_PROVIDERS: readonly TextProvider[] = ["server", "openai", "openrouter", "legacy"];
-const IMAGE_PROVIDERS: readonly ImageProvider[] = ["off", "openai", "openrouter"];
+const TEXT_PROVIDERS: readonly TextProvider[] = ["local", "openai", "openrouter"];
+const IMAGE_PROVIDERS: readonly ImageProvider[] = ["off", "local", "openai", "openrouter"];
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -55,26 +60,87 @@ function pick<T extends string>(value: unknown, allowed: readonly T[], fallback:
 }
 
 /**
+ * Validate an http(s) base URL syntactically: no userinfo, query or fragment,
+ * and a non-empty hostname. DNS resolution is the backend's job (it re-checks
+ * before each send); the frontend only guards the shape.
+ */
+export function isValidHttpBaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    if (!url.hostname) return false;
+    if (url.username || url.password || url.search || url.hash) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hostOf(value: string): string {
+  try {
+    return new URL(value).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Migrate a legacy/V1 text provider ("server", "legacy", or a flat V1 payload)
+ * into the new provider set. Flat V1 payloads are migrated faithfully: a
+ * baseUrl pointing at a known host maps to that provider, otherwise the
+ * payload is treated as a local OpenAI-compatible endpoint.
+ */
+function migrateLegacyTextProvider(
+  provider: string,
+  apiKey: string,
+  baseUrl: string,
+  model: string,
+): TextSettings {
+  if (provider === "server") {
+    return { provider: "local", model: "", apiKey: "", baseUrl: DEFAULT_LOCAL_TEXT_BASE_URL };
+  }
+  if (provider === "local" || provider === "openai" || provider === "openrouter") {
+    return { provider, model, apiKey, baseUrl: provider === "local" ? baseUrl : "" };
+  }
+  // Legacy ("legacy" or unknown) payload: migrate faithfully.
+  const host = hostOf(baseUrl);
+  if (host === "openrouter.ai" || (!baseUrl && apiKey.startsWith("sk-or-"))) {
+    return { provider: "openrouter", model, apiKey, baseUrl: "" };
+  }
+  if (host === "api.openai.com" || (!baseUrl && apiKey !== "")) {
+    return { provider: "openai", model, apiKey, baseUrl: "" };
+  }
+  return { provider: "local", model, apiKey, baseUrl: baseUrl || DEFAULT_LOCAL_TEXT_BASE_URL };
+}
+
+/**
  * Normalize a V2-shaped object: sanitize header-invalid characters, drop
- * branch-specific credentials (server: no key/base URL; non-legacy: no base URL).
+ * branch-specific credentials (non-local providers keep no base URL).
  */
 function normalizeV2(obj: Record<string, unknown>): TavernSettings {
   const text = (obj.text ?? {}) as Record<string, unknown>;
   const image = (obj.image ?? {}) as Record<string, unknown>;
-  const provider = pick(text.provider, TEXT_PROVIDERS, "server");
+  const rawProvider = str(text.provider);
+  const apiKey = sanitizeHeaderValue(str(text.apiKey));
+  const baseUrl = sanitizeHeaderValue(str(text.baseUrl));
+  const model = sanitizeHeaderValue(str(text.model));
+  const migrated = migrateLegacyTextProvider(rawProvider, apiKey, baseUrl, model);
+  const textOut: TextSettings = {
+    provider: migrated.provider,
+    model: migrated.model,
+    apiKey: migrated.apiKey,
+    baseUrl: migrated.provider === "local" ? migrated.baseUrl : "",
+  };
+  const imageProvider = pick(image.provider, IMAGE_PROVIDERS, "off");
   return {
     version: 2,
     theme: pick(obj.theme, THEMES, "dark"),
-    text: {
-      provider,
-      model: sanitizeHeaderValue(str(text.model)),
-      apiKey: provider === "server" ? "" : sanitizeHeaderValue(str(text.apiKey)),
-      baseUrl: provider === "legacy" ? sanitizeHeaderValue(str(text.baseUrl)) : "",
-    },
+    text: textOut,
     image: {
-      provider: pick(image.provider, IMAGE_PROVIDERS, "off"),
+      provider: imageProvider,
       model: sanitizeHeaderValue(str(image.model)),
       apiKey: sanitizeHeaderValue(str(image.apiKey)),
+      baseUrl: imageProvider === "local" ? sanitizeHeaderValue(str(image.baseUrl)) : "",
     },
   };
 }
@@ -109,16 +175,15 @@ export function loadSettings(): TavernSettings {
 
   // Legacy flat shape: {apiKey, baseUrl, model} (no version). Migrate faithfully.
   if (obj.version === undefined && ("apiKey" in obj || "baseUrl" in obj || "model" in obj)) {
+    const apiKey = sanitizeHeaderValue(str(obj.apiKey));
+    const baseUrl = sanitizeHeaderValue(str(obj.baseUrl));
+    const model = sanitizeHeaderValue(str(obj.model));
+    const migrated = migrateLegacyTextProvider("legacy", apiKey, baseUrl, model);
     return {
       version: 2,
       theme: "dark",
-      text: {
-        provider: "legacy",
-        apiKey: sanitizeHeaderValue(str(obj.apiKey)),
-        baseUrl: sanitizeHeaderValue(str(obj.baseUrl)),
-        model: sanitizeHeaderValue(str(obj.model)),
-      },
-      image: { provider: "off", model: "", apiKey: "" },
+      text: migrated,
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     };
   }
 
@@ -148,39 +213,31 @@ export function saveSettings(settings: TavernSettings): boolean {
 export let cachedSettings: TavernSettings = loadSettings();
 
 /**
- * Text-generation scoped headers. Never sends a browser key/base URL for the
- * `server` choice (env fallback): only a model override may ride along.
+ * Text-generation scoped headers. Sends X-Provider always; X-Base-Url only
+ * for the local provider; X-API-Key and X-Model when non-empty.
  */
 export function settingsHeaders(settings: TavernSettings): Record<string, string> {
   const headers: Record<string, string> = {};
   const text = settings?.text;
   if (!text || typeof text !== "object") return headers;
-  const provider = pick(text.provider, TEXT_PROVIDERS, "server");
+  const provider = pick(text.provider, TEXT_PROVIDERS, "local");
   const model = sanitizeHeaderValue(str(text.model));
   const apiKey = sanitizeHeaderValue(str(text.apiKey));
   const baseUrl = sanitizeHeaderValue(str(text.baseUrl));
 
-  if (provider === "server") {
-    if (model !== "") headers["X-Model"] = model;
-    return headers;
+  headers["X-Provider"] = provider;
+  if (provider === "local") {
+    if (baseUrl !== "") headers["X-Base-Url"] = baseUrl;
   }
-  if (provider === "openai" || provider === "openrouter") {
-    if (apiKey !== "") headers["X-API-Key"] = apiKey;
-    if (model !== "") headers["X-Model"] = model;
-    headers["X-Provider"] = provider;
-    return headers;
-  }
-  // legacy
   if (apiKey !== "") headers["X-API-Key"] = apiKey;
   if (model !== "") headers["X-Model"] = model;
-  if (baseUrl !== "") headers["X-Base-Url"] = baseUrl;
   return headers;
 }
 
 /**
  * Image-generation scoped headers. Only the selected image provider's own
- * key/model ride along — text config (server/local/legacy) never leaks. The
- * off provider sends nothing. Shares sanitization with the text headers.
+ * key/model ride along — text config never leaks. The off provider sends
+ * nothing. Shares sanitization with the text headers.
  */
 export function imageSettingsHeaders(settings: TavernSettings): Record<string, string> {
   const headers: Record<string, string> = {};
@@ -190,7 +247,9 @@ export function imageSettingsHeaders(settings: TavernSettings): Record<string, s
   if (provider === "off") return headers;
   const model = sanitizeHeaderValue(str(image.model));
   const apiKey = sanitizeHeaderValue(str(image.apiKey));
+  const baseUrl = sanitizeHeaderValue(str(image.baseUrl));
   headers["X-Provider"] = provider;
+  if (provider === "local" && baseUrl !== "") headers["X-Base-Url"] = baseUrl;
   if (apiKey !== "") headers["X-API-Key"] = apiKey;
   if (model !== "") headers["X-Model"] = model;
   return headers;
@@ -213,29 +272,50 @@ export interface SettingsErrors {
 const TEXT_PROVIDER_LABELS: Record<string, string> = {
   openai: "OpenAI",
   openrouter: "OpenRouter",
-  legacy: "Legacy",
 };
 
 /**
  * Validate a V2 settings draft. Returns per-section error messages (empty
- * object when valid). Named text providers require an API key; named image
- * providers require both an API key and a model. Server and legacy text
- * providers and the off image provider require nothing.
+ * object when valid). Local text/image providers require a valid base URL and
+ * a model (optional API key); named providers require an API key (and a model
+ * for image).
  */
 export function validateSettings(settings: TavernSettings): SettingsErrors {
   const errors: SettingsErrors = {};
   const text = settings?.text;
-  if (text && (text.provider === "openai" || text.provider === "openrouter")) {
-    if (!sanitizeAscii(text.apiKey)) {
-      errors.text = `${TEXT_PROVIDER_LABELS[text.provider]} API key is required.`;
+  if (text) {
+    if (text.provider === "local") {
+      const baseUrl = sanitizeAscii(text.baseUrl);
+      if (!baseUrl) {
+        errors.text = "Local base URL is required.";
+      } else if (!isValidHttpBaseUrl(baseUrl)) {
+        errors.text = "Local base URL must be a valid http:// or https:// URL.";
+      } else if (!sanitizeAscii(text.model)) {
+        errors.text = "Local model is required.";
+      }
+    } else if (text.provider === "openai" || text.provider === "openrouter") {
+      if (!sanitizeAscii(text.apiKey)) {
+        errors.text = `${TEXT_PROVIDER_LABELS[text.provider]} API key is required.`;
+      }
     }
   }
   const image = settings?.image;
-  if (image && (image.provider === "openai" || image.provider === "openrouter")) {
-    if (!sanitizeAscii(image.apiKey)) {
-      errors.image = `${TEXT_PROVIDER_LABELS[image.provider]} image API key is required.`;
-    } else if (!sanitizeAscii(image.model)) {
-      errors.image = "Image model is required.";
+  if (image) {
+    if (image.provider === "local") {
+      const baseUrl = sanitizeAscii(image.baseUrl);
+      if (!baseUrl) {
+        errors.image = "Local image base URL is required.";
+      } else if (!isValidHttpBaseUrl(baseUrl)) {
+        errors.image = "Local image base URL must be a valid http:// or https:// URL.";
+      } else if (!sanitizeAscii(image.model)) {
+        errors.image = "Image model is required.";
+      }
+    } else if (image.provider === "openai" || image.provider === "openrouter") {
+      if (!sanitizeAscii(image.apiKey)) {
+        errors.image = `${TEXT_PROVIDER_LABELS[image.provider]} image API key is required.`;
+      } else if (!sanitizeAscii(image.model)) {
+        errors.image = "Image model is required.";
+      }
     }
   }
   return errors;

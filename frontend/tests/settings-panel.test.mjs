@@ -31,8 +31,8 @@ function settings(overrides = {}) {
   return {
     version: 2,
     theme: "dark",
-    text: { provider: "server", model: "", apiKey: "", baseUrl: "" },
-    image: { provider: "off", model: "", apiKey: "" },
+    text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+    image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     ...overrides,
   };
 }
@@ -54,11 +54,23 @@ describe("SettingsPanel SSR render", () => {
     assert.match(html, /value="system"/);
   });
 
-  it("server provider: no API key field, hint mentions server env / OPENAI_BASE_URL", () => {
+  it("renders Local (OpenAI-compatible) in both text and image dropdowns", () => {
     const html = render(settings());
-    assert.match(html, /OPENAI_BASE_URL/);
-    assert.doesNotMatch(html, /OpenAI API key/);
-    assert.doesNotMatch(html, /OpenRouter API key/);
+    assert.match(html, /Local \(OpenAI-compatible\)/);
+    assert.doesNotMatch(html, /Server \(env\)/);
+    assert.doesNotMatch(html, /Legacy \(custom base URL\)/);
+  });
+
+  it("local text provider: base URL + optional key + required model", () => {
+    const html = render(
+      settings({
+        text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      }),
+    );
+    assert.match(html, /id="settings-base-url"/);
+    assert.match(html, /id="settings-api-key"/);
+    assert.match(html, /id="settings-text-model"/);
+    assert.match(html, /required/i);
   });
 
   it("openai provider: named key field + model field + cost help", () => {
@@ -82,36 +94,28 @@ describe("SettingsPanel SSR render", () => {
     assert.match(html, /id="settings-text-model"/);
   });
 
-  it("legacy provider: shown only when migrated, with base URL field", () => {
-    const html = render(
-      settings({
-        text: { provider: "legacy", model: "", apiKey: "", baseUrl: "" },
-      }),
-    );
-    assert.match(html, /Legacy API key|Base URL/);
-    assert.match(html, /id="settings-base-url"/);
-  });
-
-  it("legacy option absent from dropdown for non-legacy drafts", () => {
-    const html = render(
-      settings({
-        text: { provider: "openai", model: "", apiKey: "", baseUrl: "" },
-      }),
-    );
-    assert.doesNotMatch(html, /value="legacy"/);
-  });
-
   it("image section: off default, no key/model required", () => {
     const html = render(settings());
     assert.match(html, /id="settings-image-provider"/);
     assert.match(html, /value="off"/);
-    assert.doesNotMatch(html, /OpenAI image API key/);
+    assert.doesNotMatch(html, /id="settings-image-model"/);
+  });
+
+  it("image section: local provider shows base URL + optional key + required model", () => {
+    const html = render(
+      settings({
+        image: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:8000/v1" },
+      }),
+    );
+    assert.match(html, /id="settings-image-base-url"/);
+    assert.match(html, /id="settings-image-api-key"/);
+    assert.match(html, /id="settings-image-model"/);
   });
 
   it("image section: openai provider shows named key + model with example", () => {
     const html = render(
       settings({
-        image: { provider: "openai", model: "", apiKey: "" },
+        image: { provider: "openai", model: "", apiKey: "", baseUrl: "" },
       }),
     );
     assert.match(html, /OpenAI image API key|OpenAI API key/);
@@ -140,8 +144,66 @@ describe("SettingsPanel SSR render", () => {
 });
 
 describe("validateSettings", () => {
-  it("accepts server defaults", () => {
-    assert.deepEqual(validateSettings(settings()), {});
+  it("accepts local defaults with a model", () => {
+    assert.deepEqual(validateSettings(settings({
+      text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+    })), {});
+  });
+
+  it("requires base URL for local text provider", () => {
+    const errors = validateSettings(settings({
+      text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "" },
+    }));
+    assert.ok(errors.text, "expected text error");
+  });
+
+  it("requires valid base URL for local text provider", () => {
+    for (const bad of ["not-a-url", "ftp://localhost:11434/v1", "http://localhost:11434/v1?x=1", "http://user:pw@localhost:11434/v1", "http://localhost:11434/v1#frag"]) {
+      const errors = validateSettings(settings({
+        text: { provider: "local", model: "llama3", apiKey: "", baseUrl: bad },
+      }));
+      assert.ok(errors.text, `expected text error for ${bad}`);
+    }
+  });
+
+  it("requires model for local text provider", () => {
+    const errors = validateSettings(settings({
+      text: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+    }));
+    assert.ok(errors.text, "expected text error");
+  });
+
+  it("accepts local text provider with empty apiKey", () => {
+    const errors = validateSettings(settings({
+      text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+    }));
+    assert.deepEqual(errors, {});
+  });
+
+  it("requires base URL and model for local image provider", () => {
+    const errors = validateSettings(settings({
+      image: { provider: "local", model: "", apiKey: "", baseUrl: "" },
+    }));
+    assert.ok(errors.image, "expected image error");
+
+    const errors2 = validateSettings(settings({
+      image: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:8000/v1" },
+    }));
+    assert.ok(errors2.image, "expected image error");
+  });
+
+  it("requires valid base URL for local image provider", () => {
+    const errors = validateSettings(settings({
+      image: { provider: "local", model: "flux", apiKey: "", baseUrl: "http://localhost:8000/v1?x=1" },
+    }));
+    assert.ok(errors.image, "expected image error");
+  });
+
+  it("accepts local image provider with empty apiKey", () => {
+    const errors = validateSettings(settings({
+      image: { provider: "local", model: "flux", apiKey: "", baseUrl: "http://localhost:8000/v1" },
+    }));
+    assert.deepEqual(errors, {});
   });
 
   it("requires key for named text providers", () => {
@@ -165,7 +227,7 @@ describe("validateSettings", () => {
   it("requires image model and key for named image providers", () => {
     const errors = validateSettings(
       settings({
-        image: { provider: "openai", model: "", apiKey: "" },
+        image: { provider: "openai", model: "", apiKey: "", baseUrl: "" },
       }),
     );
     assert.ok(errors.image, "expected image error");
@@ -174,7 +236,7 @@ describe("validateSettings", () => {
   it("requires image key even when model is set", () => {
     const errors = validateSettings(
       settings({
-        image: { provider: "openrouter", model: "openai/dall-e-3", apiKey: "" },
+        image: { provider: "openrouter", model: "openai/dall-e-3", apiKey: "", baseUrl: "" },
       }),
     );
     assert.ok(errors.image, "expected image error");
@@ -183,7 +245,7 @@ describe("validateSettings", () => {
   it("accepts image provider with key and model", () => {
     const errors = validateSettings(
       settings({
-        image: { provider: "openai", model: "dall-e-3", apiKey: "sk-img" },
+        image: { provider: "openai", model: "dall-e-3", apiKey: "sk-img", baseUrl: "" },
       }),
     );
     assert.deepEqual(errors, {});
@@ -192,7 +254,7 @@ describe("validateSettings", () => {
   it("image off requires nothing", () => {
     const errors = validateSettings(
       settings({
-        image: { provider: "off", model: "", apiKey: "" },
+        image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
       }),
     );
     assert.deepEqual(errors, {});

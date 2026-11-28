@@ -99,7 +99,8 @@ export default defineConfig({
     }),
   ],
   server: {
-    allowedHosts: ["brain", ".ts.net"],
+    host: "0.0.0.0",
+    allowedHosts: ["brain", "muninn", ".ts.net"],
     proxy: backendProxy,
   },
   preview: {

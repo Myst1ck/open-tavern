@@ -36,7 +36,7 @@ export default function SceneIllustration({ image }: SceneIllustrationProps) {
     return () => {
       lifecycle.clear();
     };
-  }, [image.provider, image.model, image.apiKey]);
+  }, [image.provider, image.model, image.apiKey, image.baseUrl]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -96,8 +96,10 @@ export default function SceneIllustration({ image }: SceneIllustrationProps) {
         />
         <p className="muted scene-illustration-note">
           Prompts are sent to the configured image provider ({image.provider});
-          the API key is never stored in the page. Pay-as-you-go, billed per
-          image at the provider's rates.
+          the API key is never stored in the page.{" "}
+          {image.provider === "local"
+            ? "No cost — your own hardware."
+            : "Pay-as-you-go, billed per image at the provider's rates."}
         </p>
         <button type="submit" className="scene-illustration-generate" disabled={busy}>
           {busy ? "Generating…" : "Generate"}

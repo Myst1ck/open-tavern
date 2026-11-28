@@ -27,7 +27,7 @@ function pngResponse() {
   });
 }
 
-function saveImage(image, text = { provider: "server", model: "", apiKey: "", baseUrl: "" }) {
+function saveImage(image, text = { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" }) {
   assert.equal(saveSettings({
     version: 2,
     theme: "dark",
@@ -45,7 +45,7 @@ describe("imageSettingsHeaders", () => {
     const h = imageSettingsHeaders({
       version: 2, theme: "dark",
       text: { provider: "openai", model: "m", apiKey: "sk-text", baseUrl: "" },
-      image: { provider: "off", model: "", apiKey: "" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
     });
     assert.deepEqual(h, {});
   });
@@ -53,8 +53,8 @@ describe("imageSettingsHeaders", () => {
   it("openai: only image-scoped headers; text config cannot leak", () => {
     const h = imageSettingsHeaders({
       version: 2, theme: "dark",
-      text: { provider: "legacy", model: "llama3", apiKey: "sk-text", baseUrl: "http://localhost:11434/v1" },
-      image: { provider: "openai", model: "gpt-image-1", apiKey: "sk-image" },
+      text: { provider: "local", model: "llama3", apiKey: "sk-text", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "openai", model: "gpt-image-1", apiKey: "sk-image", baseUrl: "" },
     });
     assert.deepEqual(h, {
       "X-Provider": "openai",
@@ -67,8 +67,8 @@ describe("imageSettingsHeaders", () => {
   it("openrouter: only image-scoped headers", () => {
     const h = imageSettingsHeaders({
       version: 2, theme: "dark",
-      text: { provider: "server", model: "", apiKey: "", baseUrl: "" },
-      image: { provider: "openrouter", model: "bytedance-seed/seedream-4.5", apiKey: "sk-or-image" },
+      text: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "openrouter", model: "bytedance-seed/seedream-4.5", apiKey: "sk-or-image", baseUrl: "" },
     });
     assert.deepEqual(h, {
       "X-Provider": "openrouter",
@@ -80,10 +80,37 @@ describe("imageSettingsHeaders", () => {
   it("omits empty image key/model but keeps X-Provider", () => {
     const h = imageSettingsHeaders({
       version: 2, theme: "dark",
-      text: { provider: "server", model: "", apiKey: "", baseUrl: "" },
-      image: { provider: "openai", model: "", apiKey: "" },
+      text: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "openai", model: "", apiKey: "", baseUrl: "" },
     });
     assert.deepEqual(h, { "X-Provider": "openai" });
+  });
+
+  it("local provider: sends X-Provider + X-Base-Url + X-Model, omits blank key", () => {
+    const h = imageSettingsHeaders({
+      version: 2, theme: "dark",
+      text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "local", model: "flux.1-schnell", apiKey: "", baseUrl: "http://huginn:8000/v1" },
+    });
+    assert.deepEqual(h, {
+      "X-Provider": "local",
+      "X-Base-Url": "http://huginn:8000/v1",
+      "X-Model": "flux.1-schnell",
+    });
+  });
+
+  it("local provider: includes optional API key when set", () => {
+    const h = imageSettingsHeaders({
+      version: 2, theme: "dark",
+      text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "local", model: "flux.1-schnell", apiKey: "local-tok", baseUrl: "http://huginn:8000/v1" },
+    });
+    assert.deepEqual(h, {
+      "X-Provider": "local",
+      "X-API-Key": "local-tok",
+      "X-Base-Url": "http://huginn:8000/v1",
+      "X-Model": "flux.1-schnell",
+    });
   });
 });
 
@@ -91,7 +118,7 @@ describe("generateImage", () => {
   it("POSTs /images/generate with image-scoped headers and trimmed prompt; returns Blob", async () => {
     saveImage(
       { provider: "openai", model: "gpt-image-1", apiKey: "sk-image" },
-      { provider: "legacy", model: "llama3", apiKey: "sk-text", baseUrl: "http://localhost:11434/v1" },
+      { provider: "local", model: "llama3", apiKey: "sk-text", baseUrl: "http://localhost:11434/v1" },
     );
     let seen = null;
     globalThis.fetch = async (url, init) => {
@@ -118,8 +145,8 @@ describe("generateImage", () => {
 
   it("never sends text config for a server text provider", async () => {
     saveImage(
-      { provider: "openrouter", model: "bytedance-seed/seedream-4.5", apiKey: "sk-or-image" },
-      { provider: "server", model: "gpt-4o-mini", apiKey: "", baseUrl: "" },
+      { provider: "openrouter", model: "bytedance-seed/seedream-4.5", apiKey: "sk-or-image", baseUrl: "" },
+      { provider: "local", model: "gpt-4o-mini", apiKey: "", baseUrl: "http://localhost:11434/v1" },
     );
     let seen = null;
     globalThis.fetch = async (url, init) => {
@@ -139,7 +166,7 @@ describe("generateImage", () => {
   });
 
   it("off provider: no request is sent", async () => {
-    saveImage({ provider: "off", model: "", apiKey: "" });
+    saveImage({ provider: "off", model: "", apiKey: "", baseUrl: "" });
     let called = false;
     globalThis.fetch = async () => { called = true; return pngResponse(); };
     try {
@@ -151,7 +178,7 @@ describe("generateImage", () => {
   });
 
   it("rejects an empty prompt without sending a request", async () => {
-    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image" });
+    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image", baseUrl: "" });
     let called = false;
     globalThis.fetch = async () => { called = true; return pngResponse(); };
     try {
@@ -163,7 +190,7 @@ describe("generateImage", () => {
   });
 
   it("rejects with the backend detail on a non-OK response", async () => {
-    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image" });
+    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image", baseUrl: "" });
     globalThis.fetch = async () => new Response(
       JSON.stringify({ detail: "Image generation failed" }),
       { status: 502, headers: { "Content-Type": "application/json" } },
@@ -176,7 +203,7 @@ describe("generateImage", () => {
   });
 
   it("aborts via the provided signal without sending a request", async () => {
-    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image" });
+    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image", baseUrl: "" });
     let called = false;
     globalThis.fetch = async () => { called = true; return pngResponse(); };
     try {
@@ -210,7 +237,7 @@ describe("generateImage body-read semantics", () => {
   }
 
   it("surfaces TIMEOUT_MESSAGE when the internal timer fires while reading the body", async (t) => {
-    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image" });
+    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image", baseUrl: "" });
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let resolveFetch;
     const fetchCalled = new Promise((r) => { resolveFetch = r; });
@@ -228,7 +255,7 @@ describe("generateImage body-read semantics", () => {
   });
 
   it("surfaces clean Aborted when the caller signal aborts during body read", async () => {
-    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image" });
+    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image", baseUrl: "" });
     let resolveFetch;
     const fetchCalled = new Promise((r) => { resolveFetch = r; });
     const captured = { signal: null, resolve: resolveFetch };
@@ -245,7 +272,7 @@ describe("generateImage body-read semantics", () => {
   });
 
   it("releases the caller abort listener and clears the internal timer when the body settles", async () => {
-    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image" });
+    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image", baseUrl: "" });
     const controller = new AbortController();
     const removed = [];
     const origRemove = controller.signal.removeEventListener.bind(controller.signal);
@@ -276,7 +303,7 @@ describe("generateImage body-read semantics", () => {
   });
 
   it("releases the caller abort listener and clears the internal timer on a JSON error response", async () => {
-    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image" });
+    saveImage({ provider: "openai", model: "gpt-image-1", apiKey: "sk-image", baseUrl: "" });
     const controller = new AbortController();
     const removed = [];
     const origRemove = controller.signal.removeEventListener.bind(controller.signal);
@@ -311,4 +338,5 @@ describe("generateImage body-read semantics", () => {
       delete globalThis.fetch;
     }
   });
+
 });
