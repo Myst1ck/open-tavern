@@ -18,6 +18,13 @@ from open_tavern.story.client import is_local_base_url
 
 logger = logging.getLogger(__name__)
 
+# Named text providers: fixed HTTPS origin + default model. A named provider
+# never falls back to the server's env key/model/base URL.
+NAMED_PROVIDERS: dict[str, tuple[str, str]] = {
+    "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
+    "openrouter": ("https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+}
+
 
 class ChatClient(Protocol):
     """Structural interface for the LLM chat client used by the story engine."""
@@ -53,6 +60,9 @@ def build_client_from_headers(
     is absent/empty it falls back to ``OPENAI_BASE_URL`` (or the constructor
     default). Always returns a fresh, network-free client.
     """
+    api_key = (api_key or "").strip()
+    model = (model or "").strip()
+    base_url = (base_url or "").strip()
     if base_url and not api_key and not is_local_base_url(base_url):
         raise HTTPException(
             status_code=400,
@@ -61,6 +71,10 @@ def build_client_from_headers(
     kwargs: dict[str, str] = {}
     if api_key:
         kwargs["api_key"] = api_key
+    elif base_url:
+        # Caller-supplied base URL with no key: preserve the explicit empty
+        # key (keyless local model) instead of inheriting the env key.
+        kwargs["api_key"] = ""
     if model:
         kwargs["model"] = model
     if base_url:
@@ -75,6 +89,7 @@ def get_per_request_client(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     x_model: str | None = Header(default=None, alias="X-Model"),
     x_base_url: str | None = Header(default=None, alias="X-Base-Url"),
+    x_provider: str | None = Header(default=None, alias="X-Provider"),
     env_client: ChatClient = Depends(get_client),
 ) -> ChatClient:
     """Resolve the LLM client from per-request headers, else the env client.
@@ -90,10 +105,44 @@ def get_per_request_client(
     keyless local model such as Ollama); otherwise the request fails 503 with a
     message pointing at the Settings menu rather than the env var.
     """
-    if not (x_api_key or x_model or x_base_url):
+    if not isinstance(x_provider, str):
+        # Direct callers may omit the optional Header default.
+        x_provider = None
+    provider = (x_provider or "").strip().lower()
+    if provider == "server":
         client: ChatClient = env_client
+    elif provider in NAMED_PROVIDERS:
+        if x_base_url and x_base_url.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="X-Provider cannot be combined with X-Base-Url",
+            )
+        if not (x_api_key or "").strip():
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"No API key configured for X-Provider: {provider}. "
+                    "Add one in the Settings menu (⚙ Settings)."
+                ),
+            )
+        base_url, default_model = NAMED_PROVIDERS[provider]
+        client = build_client_from_headers(
+            x_api_key, (x_model or "").strip() or default_model, base_url
+        )
+    elif provider in ("", "legacy"):
+        if not (
+            (x_api_key or "").strip()
+            or (x_model or "").strip()
+            or (x_base_url or "").strip()
+        ):
+            client = env_client
+        else:
+            client = build_client_from_headers(x_api_key, x_model, x_base_url)
     else:
-        client = build_client_from_headers(x_api_key, x_model, x_base_url)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown X-Provider: {provider}",
+        )
     if (
         isinstance(client, OpenAIClient)
         and not client.api_key.strip()

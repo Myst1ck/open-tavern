@@ -8,6 +8,19 @@
       content="Open Tavern — an AI-driven fantasy text adventure."
     />
     <meta name="theme-color" content="#1a120b" />
+    <script>
+      // Apply the persisted theme before first paint to avoid a palette flash.
+      (function () {
+        try {
+          var raw = localStorage.getItem("open-tavern-settings");
+          var theme = raw ? JSON.parse(raw).theme : "dark";
+          if (theme !== "dark" && theme !== "light" && theme !== "system") theme = "dark";
+          document.documentElement.setAttribute("data-theme", theme);
+        } catch (e) {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
     <title>Open Tavern</title>

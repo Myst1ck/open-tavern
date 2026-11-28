@@ -60,6 +60,7 @@ def create_app() -> FastAPI:
             "X-API-Key",
             "X-Model",
             "X-Base-Url",
+            "X-Provider",
         ],
     )
     for router in ROUTERS:

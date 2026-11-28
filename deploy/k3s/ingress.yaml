@@ -28,8 +28,8 @@ spec:
     - host: slave.tail7c13f3.ts.net
       http:
         paths:
-          # Frontend fetches root-absolute /sessions and /world; route them to
-          # the frontend service, whose vite preview proxies to the backend.
+          # Frontend fetches root-absolute /sessions, /world and /images; route
+          # them to the frontend service, whose vite preview proxies to the backend.
           - path: /sessions
             pathType: Prefix
             backend:
@@ -38,6 +38,13 @@ spec:
                 port:
                   number: 5173
           - path: /world
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 5173
+          - path: /images
             pathType: Prefix
             backend:
               service:

@@ -36,6 +36,7 @@ export function createCharacter(
       body: JSON.stringify(body),
     },
     LLM_TIMEOUT_MS,
+    { llm: true },
   );
 }
 
@@ -54,6 +55,7 @@ export function refineCharacter(
       body: JSON.stringify(payload),
     },
     LLM_TIMEOUT_MS,
+    { llm: true },
   );
 }
 
@@ -71,5 +73,6 @@ export function generateClass(
       body: JSON.stringify({ class_concept: classConcept }),
     },
     LLM_TIMEOUT_MS,
+    { llm: true },
   );
 }

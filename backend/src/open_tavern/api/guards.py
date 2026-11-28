@@ -25,6 +25,8 @@ create_limiter = RateLimiter(max_requests=30, window_seconds=60.0)
 world_limiter = RateLimiter(max_requests=30, window_seconds=60.0)
 #: Limits for session mutations (delete/rename/style) — cheap but unbounded writes.
 delete_limiter = RateLimiter(max_requests=10, window_seconds=60.0)
+#: Limits for the stateless image-generation endpoint (paid upstream call).
+image_limiter = RateLimiter(max_requests=10, window_seconds=60.0)
 #: Limits for item CRUD operations.
 item_limiter = RateLimiter(max_requests=30, window_seconds=60.0)
 #: Shared limit for cheap read endpoints (list/get) — scraping guard.

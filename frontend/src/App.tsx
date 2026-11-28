@@ -42,14 +42,24 @@ import ItemModal from "./components/ItemModal";
 import ItemTooltip from "./components/ItemTooltip";
 import PlayTabs, { type PlayTabId } from "./components/PlayTabs";
 import SavedTalesList from "./components/SavedTalesList";
+import SceneIllustration from "./components/SceneIllustration";
 import SettingsPanel from "./components/SettingsPanel";
 import StateView from "./components/StateView";
 import UpdateToast from "./components/UpdateToast";
 import WorldGenView from "./components/WorldGenView";
+import { nextTabIndex } from "./tab-navigation";
+import { applyTheme } from "./theme";
 import { newEntryId, type TranscriptEntry } from "./transcript";
 import { useTurnStream } from "./useTurnStream";
 
 type Phase = "home" | "worldgen" | "character" | "play";
+
+type AppTabId = "tales" | "settings";
+
+const APP_TABS: { id: AppTabId; label: string }[] = [
+  { id: "tales", label: "Tales" },
+  { id: "settings", label: "Settings" },
+];
 
 function toMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -141,6 +151,7 @@ export default function App() {
   const [selectedItem, setSelectedItem] = useState<Item | null>(null);
   const [itemBusy, setItemBusy] = useState(false);
   const [playTab, setPlayTab] = useState<PlayTabId>("campaign");
+  const [appTab, setAppTab] = useState<AppTabId>("tales");
 
   const handleTurnComplete = useCallback((next: GameState) => {
     setState(next);
@@ -248,9 +259,33 @@ export default function App() {
     [session, character, busy, itemBusy],
   );
 
-  const handleSaveSettings = (next: TavernSettings) => {
-    saveSettings(next);
-    setSettings(next);
+  // Re-apply the theme when the system preference changes so the theme-color
+  // meta tag tracks the resolved palette (CSS media queries handle the rest).
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyTheme(settings.theme);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [settings.theme]);
+
+  const handleSaveSettings = (next: TavernSettings): boolean => {
+    const ok = saveSettings(next);
+    if (ok) {
+      setSettings(next);
+      applyTheme(next.theme);
+    }
+    return ok;
+  };
+
+  const handleAppTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const index = APP_TABS.findIndex((tab) => tab.id === appTab);
+    const nextIndex = nextTabIndex(index, APP_TABS.length, event.key);
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const next = APP_TABS[nextIndex];
+    setAppTab(next.id);
+    document.getElementById(`app-tab-${next.id}`)?.focus();
   };
 
   const handleStart = async (
@@ -422,14 +457,39 @@ export default function App() {
             {session.world_theme} · {session.session_id.slice(0, 8)}
           </span>
         )}
+        <nav className="app-tabs" role="tablist" aria-label="App sections" onKeyDown={handleAppTabKeyDown}>
+          {APP_TABS.map((tab) => {
+            const selected = appTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`app-tab-${tab.id}`}
+                className={`app-tab${selected ? " active" : ""}`}
+                aria-selected={selected}
+                aria-controls={`app-panel-${tab.id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setAppTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
         <InstallButton />
       </header>
       <UpdateToast />
       <main className="app-main">
+        <div
+          className={`app-tab-panel${appTab === "tales" ? "" : " app-tab-hidden"}`}
+          role="tabpanel"
+          id="app-panel-tales"
+          aria-labelledby="app-tab-tales"
+        >
         {phase === "home" && (
           <>
             {error !== null && <p className="error">{error}</p>}
-            <SettingsPanel initial={settings} onSave={handleSaveSettings} />
             <CreateTaleCard onCreate={() => setPhase("worldgen")} />
             <SavedTalesList
               sessions={sessions}
@@ -478,6 +538,7 @@ export default function App() {
                 id="play-panel-campaign"
                 aria-labelledby="play-tab-campaign"
               >
+                <SceneIllustration key={session.session_id} image={settings.image} />
                 <Chat
                   entries={entries}
                   busy={busy}
@@ -546,6 +607,15 @@ export default function App() {
             )}
           </>
         )}
+        </div>
+        <div
+          className={`app-tab-panel${appTab === "settings" ? "" : " app-tab-hidden"}`}
+          role="tabpanel"
+          id="app-panel-settings"
+          aria-labelledby="app-tab-settings"
+        >
+          <SettingsPanel initial={settings} onSave={handleSaveSettings} />
+        </div>
       </main>
     </div>
   );

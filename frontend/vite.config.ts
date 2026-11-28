@@ -16,6 +16,7 @@ const proxyTarget =
 const backendProxy = {
   "/sessions": proxyTarget,
   "/world": proxyTarget,
+  "/images": proxyTarget,
   // Subpath variants: tailscale serve forwards /tavern/* to vite, which must
   // strip the prefix before proxying to the backend. Hardcoded /tavern matches
   // the default VITE_BASE; root serving uses the entries above.
@@ -24,6 +25,10 @@ const backendProxy = {
     rewrite: (path: string) => path.replace(/^\/tavern/, ""),
   },
   "/tavern/world": {
+    target: proxyTarget,
+    rewrite: (path: string) => path.replace(/^\/tavern/, ""),
+  },
+  "/tavern/images": {
     target: proxyTarget,
     rewrite: (path: string) => path.replace(/^\/tavern/, ""),
   },

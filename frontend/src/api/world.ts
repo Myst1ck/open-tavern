@@ -16,5 +16,6 @@ export function generateWorld(
       body: JSON.stringify({ description, surprise }),
     },
     LLM_TIMEOUT_MS,
+    { llm: true },
   );
 }

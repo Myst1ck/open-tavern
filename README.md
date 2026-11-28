@@ -35,7 +35,7 @@ backend/src/open_tavern/
 
 - Python 3.13+
 - [uv](https://docs.astral.sh/uv/)
-- Node 20+
+- Node 20+ (Node 22.18+ required for frontend tests, which run via `node --test`)
 
 ### Backend
 
@@ -48,12 +48,17 @@ Set environment variables:
 
 | Variable        | Default                     | Description                       |
 |-----------------|-----------------------------|-----------------------------------|
-| `OPENAI_API_KEY`  | *(optional)*              | Your OpenAI-compatible API key. Optional — AI calls fail with 503 until set |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Provider base URL. Env-only — `X-Base-URL` header not honored |
-| `OPENAI_MODEL`    | `gpt-4o-mini`             | Model to call                     |
+| `OPENAI_API_KEY`  | *(optional)*              | Server-default text-generation key. Optional — AI calls fail with 503 until set |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Server-default provider base URL. Env-only — `X-Base-Url` header not honored for named providers; honored only with a user key or a local/loopback URL (legacy clients) |
+| `OPENAI_MODEL`    | `gpt-4o-mini`             | Server-default model to call      |
 | `OPEN_TAVERN_DB`  | `open_tavern.db`          | SQLite file path (optional)       |
 | `OPEN_TAVERN_BIND_HOST` | `127.0.0.1`        | uvicorn bind host                 |
 | `OPEN_TAVERN_TRUST_PROXY` | *(unset)*         | `=1` trusts `X-Forwarded-For` for rate-limit client keys |
+
+The server env above is the **Server (env)** text provider. Named providers
+(OpenAI, OpenRouter) and image generation are configured per-browser in the
+Settings tab — see below. Named text providers require an API key and accept an
+optional model ID; named image providers require both a model ID and an API key.
 
 Run the backend:
 
@@ -89,9 +94,9 @@ docker compose up --build
 
 The flow is: **home → world generation ("Forge your world") → character → play**.
 
-1. The **home screen** shows the settings panel (API key / token), the saved
-   tales list, and a **Create new tale** card. No world generation happens here
-   and no session exists yet.
+1. The **home screen** shows the saved tales list and a **Create new tale**
+   card. Settings live in the **Settings** tab (⚙), not on the home screen. No
+   world generation happens here and no session exists yet.
 2. Click **Create new tale** to open the dedicated world-generation step,
    titled **Forge your world**. Describe your world in the textarea and click
    **Generate World** (or **Surprise me** for a random world). The AI returns a
@@ -110,13 +115,43 @@ session and resets character progress — accepting a world always starts fresh.
 Leaving the **Forge your world** step discards the generated world; nothing is
 persisted until you accept.
 
+## Settings tab
+
+The **Settings** tab (⚙) holds three sections: **Appearance**, **Text
+generation**, **Image generation**.
+
+- **Appearance** — theme: `dark`, `light`, or `system` (follows the OS
+  preference). Applied to the document root and the `theme-color` meta tag.
+- **Text generation** — provider: `Server (env)` (uses `OPENAI_BASE_URL` +
+  `OPENAI_API_KEY` from the environment; no browser key needed), `OpenAI`
+  (fixed `https://api.openai.com/v1`), `OpenRouter` (fixed
+  `https://openrouter.ai/api/v1`, provider-prefixed model IDs like
+  `openai/gpt-4o-mini`), or `Legacy` (custom OpenAI-compatible endpoint, e.g. a
+  local Ollama server — migrated settings only, not selectable in the dropdown).
+  Named providers require an API key; named text providers may omit the model
+  ID (the provider default is used). Legacy/local text requires nothing.
+- **Image generation** — provider: `Off` (default), `OpenAI`, or `OpenRouter`.
+  Off makes no requests. Named image providers require both an API key and a
+  model ID (e.g. `gpt-image-1.5`, `bytedance-seed/seedream-4.5`). Image
+  generation is **manual prompt only**: type a prompt in the scene-illustration
+  panel and click Generate — there is no auto-send to the transcript. Each
+  generation may incur provider cost (billed per image at the provider's rates).
+  Images are **not cached** by the browser or the server (`Cache-Control:
+  no-store`); every Generate re-requests the provider.
+- **Key storage** — preset/provider keys are stored in the browser's
+  `localStorage` (`open-tavern-settings`, plaintext, per-origin). The server
+  env key lives in the backend environment and is never sent to the browser.
+  Legacy clients that already carry an `X-Base-Url` header keep working: the
+  URL is honored only when the request also carries its own `X-API-Key` or the
+  URL is local/loopback; named providers never accept a URL.
+
 ## Install as an app (PWA)
 
 The frontend is installable — a service worker caches read endpoints and the app runs standalone from the home screen.
 
 - **Desktop (Chrome/Edge):** click the install button in the app header (shown when the browser fires `beforeinstallprompt`).
 - **iOS Safari:** **Share → Add to Home Screen** (no install button).
-- **Offline:** `GET /sessions` and `GET /world` are cached NetworkFirst for 5 minutes, so recent data is readable offline. Writes need connectivity and fail fast — no background sync.
+- **Offline:** `GET /sessions` and `GET /world` are cached NetworkFirst for 5 minutes, so recent data is readable offline. `POST /images/generate` is not cached (no-store). Writes need connectivity and fail fast — no background sync.
 - **Updates:** when a new version ships, a toast appears; **Refresh** reloads into the new build. An 'App ready to work offline' toast also appears on the first visit where the service worker becomes ready.
 - **Requirement:** service workers need a secure context — use Tailscale HTTPS (`https://<machine>.<tailnet>.ts.net`) or `localhost`.
 
@@ -149,3 +184,5 @@ uv run pytest tests/ -q
 - Narration is non-streaming (full response returned at once).
 - OpenAI-compatible providers only; no streaming, no multi-turn memory beyond
   the persisted message history.
+- Image generation is manual-prompt only and uncached; it may incur provider
+  cost per generation.
