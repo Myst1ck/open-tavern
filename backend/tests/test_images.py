@@ -289,3 +289,115 @@ def test_transport_timeout_sanitized(monkeypatch):
 
     assert resp.status_code == 502
     assert "timed out" not in resp.json()["detail"]
+
+
+def test_local_provider_keyless_posts_to_base_url_with_b64_json_format(monkeypatch):
+    captured: dict = {}
+    client = _client(monkeypatch, _ok_handler(captured))
+
+    resp = _post(client, headers={
+        "X-Provider": "local",
+        "X-Base-Url": "http://127.0.0.1:8000/v1/",
+        "X-Model": "flux.1-schnell",
+    })
+
+    assert resp.status_code == 200
+    assert resp.content == PNG_BYTES
+    assert resp.headers["content-type"].startswith("image/png")
+    assert resp.headers["cache-control"] == "no-store"
+    assert captured["url"] == "http://127.0.0.1:8000/v1/images/generations"
+    assert "authorization" not in captured["headers"]
+    assert captured["body"] == {
+        "model": "flux.1-schnell",
+        "prompt": "a tavern",
+        "n": 1,
+        "response_format": "b64_json",
+    }
+
+
+def test_local_provider_with_optional_token_and_tailscale_hostname(monkeypatch):
+    import socket
+
+    import open_tavern.story.client as client_module
+
+    monkeypatch.setattr(
+        client_module.socket,
+        "getaddrinfo",
+        lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.116.86.112", 0))],
+    )
+    captured: dict = {}
+    client = _client(monkeypatch, _ok_handler(captured))
+
+    resp = _post(client, headers={
+        "X-Provider": "local",
+        "X-Base-Url": "http://huginn:8000/v1",
+        "X-API-Key": "local-tok",
+        "X-Model": "sdxl",
+    })
+
+    assert resp.status_code == 200
+    assert captured["url"] == "http://huginn:8000/v1/images/generations"
+    assert captured["headers"]["authorization"] == "Bearer local-tok"
+    assert captured["body"]["response_format"] == "b64_json"
+
+
+def test_local_provider_requires_base_url_and_model(monkeypatch):
+    client = _client(monkeypatch, _ok_handler({}))
+
+    resp = _post(client, headers={"X-Provider": "local", "X-Model": "m"})
+    assert resp.status_code == 400
+
+    resp = _post(client, headers={"X-Provider": "local", "X-Base-Url": "http://127.0.0.1:8000/v1"})
+    assert resp.status_code == 400
+
+
+def test_local_provider_rejects_public_metadata_and_query_urls(monkeypatch):
+    client = _client(monkeypatch, _ok_handler({}))
+
+    for bad in (
+        "https://api.openai.com/v1",
+        "http://169.254.169.254/v1",
+        "http://localhost:8000/v1?x=1",
+    ):
+        resp = _post(client, headers={
+            "X-Provider": "local",
+            "X-Base-Url": bad,
+            "X-Model": "m",
+        })
+        assert resp.status_code == 400
+
+
+def test_local_provider_dns_rebinding_at_send_sanitized_502(monkeypatch):
+    import open_tavern.api.routes.images as images_module
+
+    real_validate = images_module.validate_local_base_url
+    calls = {"n": 0}
+
+    def flaky_validate(url):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return real_validate(url)  # route check passes
+        raise ValueError("base URL host 'huginn' is not allowed")
+
+    monkeypatch.setattr(images_module, "validate_local_base_url", flaky_validate)
+
+    captured: dict = {}
+    client = _client(monkeypatch, _ok_handler(captured))
+
+    resp = _post(client, headers={
+        "X-Provider": "local",
+        "X-Base-Url": "http://huginn:8000/v1",
+        "X-Model": "sdxl",
+    })
+
+    assert resp.status_code == 502
+    assert resp.json()["detail"] == "Image generation failed"
+    assert "url" not in captured
+
+
+def test_server_provider_rejected_400(monkeypatch):
+    client = _client(monkeypatch, _ok_handler({}))
+
+    resp = _post(client, headers={"X-Provider": "server", "X-API-Key": "sk", "X-Model": "m"})
+
+    assert resp.status_code == 400

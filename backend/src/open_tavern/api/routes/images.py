@@ -1,11 +1,12 @@
 """Image generation endpoint.
 
 Opt-in image capability: ``POST /images/generate`` with a JSON ``{prompt}``
-and explicit image-scoped headers — ``X-Provider`` (``openai``|``openrouter``),
-``X-API-Key`` and ``X-Model``. Named providers bind to fixed HTTPS endpoints;
-there is no text/env fallback and no caller-chosen base URL. The upstream
-response is buffered, validated as a bounded raster image, and returned as
-binary bytes with the actual content type.
+and explicit image-scoped headers — ``X-Provider`` (``local``|``openai``|
+``openrouter``), ``X-API-Key`` and ``X-Model``. Named providers bind to fixed
+HTTPS endpoints; ``local`` requires ``X-Base-Url`` (loopback, LAN, or
+Tailscale host) and accepts an optional ``X-API-Key``. There is no text/env
+fallback. The upstream response is buffered, validated as a bounded raster
+image, and returned as binary bytes with the actual content type.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from open_tavern.api import guards
 from open_tavern.api.runtime import run_llm_task
+from open_tavern.story.client import validate_local_base_url
 
 logger = logging.getLogger(__name__)
 
@@ -77,18 +79,35 @@ class ImageGenerateRequest(BaseModel):
         return value
 
 
-def _fetch_image(url: str, api_key: str, model: str, prompt: str) -> bytes:
+def _fetch_image(
+    url: str,
+    api_key: str,
+    model: str,
+    prompt: str,
+    *,
+    local_base_url: str | None = None,
+) -> bytes:
     """Call the upstream image endpoint and return the decoded raster bytes.
 
     Bounded time and response bytes; no redirects are followed; the returned
     body is never fetched. Raises :class:`HTTPException` (502) on any failure.
+    For ``local`` providers, ``local_base_url`` is re-validated immediately
+    before the send to catch DNS rebinding between the route check and the
+    upstream call.
     """
     payload = {"model": model, "prompt": prompt, "n": 1}
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    if local_base_url is not None:
+        payload["response_format"] = "b64_json"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     try:
+        if local_base_url is not None:
+            try:
+                validate_local_base_url(local_base_url)
+            except ValueError as exc:
+                logger.warning("Local image base URL rejected at send time: %s", exc)
+                raise HTTPException(status_code=502, detail="Image generation failed") from exc
         with _HTTP_CLIENT.stream("POST", url, json=payload, headers=headers) as resp:
             if resp.status_code < 200 or resp.status_code >= 300:
                 logger.warning("Image upstream returned status %s", resp.status_code)
@@ -152,32 +171,52 @@ async def generate_image(
     if not provider:
         raise HTTPException(
             status_code=400,
-            detail="X-Provider is required (openai|openrouter)",
+            detail="X-Provider is required (local|openai|openrouter)",
         )
-    if provider not in IMAGE_PROVIDERS:
+    if provider == "local":
+        raw_base = (x_base_url or "").strip().rstrip("/")
+        if not raw_base:
+            raise HTTPException(
+                status_code=400,
+                detail="X-Provider: local requires X-Base-Url",
+            )
+        try:
+            validate_local_base_url(raw_base)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        api_key = (x_api_key or "").strip()
+        model = (x_model or "").strip()
+        if not model:
+            raise HTTPException(status_code=400, detail="X-Model is required")
+        target_url = f"{raw_base}/images/generations"
+        local_base_url: str | None = raw_base
+    elif provider in IMAGE_PROVIDERS:
+        if x_base_url and x_base_url.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="X-Provider cannot be combined with X-Base-Url",
+            )
+        api_key = (x_api_key or "").strip()
+        if not api_key:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"No API key configured for X-Provider: {provider}. "
+                    "Add one in the Settings menu (⚙ Settings)."
+                ),
+            )
+        model = (x_model or "").strip()
+        if not model:
+            raise HTTPException(status_code=400, detail="X-Model is required")
+        target_url = IMAGE_PROVIDERS[provider]
+        local_base_url = None
+    else:
         raise HTTPException(status_code=400, detail=f"Unknown X-Provider: {provider}")
-    if x_base_url and x_base_url.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="X-Provider cannot be combined with X-Base-Url",
-        )
-    api_key = (x_api_key or "").strip()
-    if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"No API key configured for X-Provider: {provider}. "
-                "Add one in the Settings menu (⚙ Settings)."
-            ),
-        )
-    model = (x_model or "").strip()
-    if not model:
-        raise HTTPException(status_code=400, detail="X-Model is required")
 
     guards.enforce_rate_limit(request, guards.image_limiter, "images")
 
     image = await run_llm_task(
-        lambda: _fetch_image(IMAGE_PROVIDERS[provider], api_key, model, body.prompt)
+        lambda: _fetch_image(target_url, api_key, model, body.prompt, local_base_url=local_base_url)
     )
     media_type = _detect_raster(image)
     if media_type is None:
