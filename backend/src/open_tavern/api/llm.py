@@ -1,8 +1,10 @@
 """LLM client providers and the client-safe failure translation.
 
-The providers are FastAPI dependencies: :func:`get_client` supplies the
-environment-configured client and :func:`get_per_request_client` lets callers
-override it per request through ``X-API-Key`` / ``X-Model`` / ``X-Base-Url``.
+The providers are FastAPI dependencies: :func:`get_client` is a dependency-
+override seam (returns ``None`` in production) and :func:`get_per_request_client`
+resolves the per-request client from ``X-Provider`` / ``X-API-Key`` / ``X-Model``
+/ ``X-Base-Url`` headers. There is no environment fallback on API routes: the
+Settings menu is the only source of provider configuration.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from typing import Protocol
 from fastapi import Depends, Header, HTTPException
 
 from open_tavern.story import OpenAIClient
-from open_tavern.story.client import is_local_base_url
+from open_tavern.story.client import is_local_base_url, validate_local_base_url
 
 logger = logging.getLogger(__name__)
 
@@ -38,51 +40,13 @@ class ChatClient(Protocol):
 
 
 @lru_cache
-def get_client() -> OpenAIClient:
-    """Provide the LLM client, configured from environment variables."""
-    return OpenAIClient()
+def get_client() -> ChatClient | None:
+    """Dependency-override seam for route tests.
 
-
-def build_client_from_headers(
-    api_key: str | None,
-    model: str | None,
-    base_url: str | None = None,
-) -> OpenAIClient:
-    """Build an LLM client from non-empty header values.
-
-    Each non-empty value overrides the corresponding environment fallback inside
-    :class:`OpenAIClient`; empty/absent values are dropped so the constructor's
-    env-based defaults apply. A base URL CAN come from headers (``X-Base-Url``),
-    but only together with a matching ``X-API-Key``: pairing a caller-chosen host
-    with the environment's key would send this server's key to that host. The one
-    exception is a loopback/private base URL, where a keyless client is the
-    intended local-model setup (Ollama, LM Studio, llama.cpp). When the base URL
-    is absent/empty it falls back to ``OPENAI_BASE_URL`` (or the constructor
-    default). Always returns a fresh, network-free client.
+    Returns ``None`` in production: API routes never fall back to environment
+    variables. Tests override this dependency with a fake client.
     """
-    api_key = (api_key or "").strip()
-    model = (model or "").strip()
-    base_url = (base_url or "").strip()
-    if base_url and not api_key and not is_local_base_url(base_url):
-        raise HTTPException(
-            status_code=400,
-            detail="X-Base-Url requires X-API-Key",
-        )
-    kwargs: dict[str, str] = {}
-    if api_key:
-        kwargs["api_key"] = api_key
-    elif base_url:
-        # Caller-supplied base URL with no key: preserve the explicit empty
-        # key (keyless local model) instead of inheriting the env key.
-        kwargs["api_key"] = ""
-    if model:
-        kwargs["model"] = model
-    if base_url:
-        kwargs["base_url"] = base_url
-    try:
-        return OpenAIClient(**kwargs)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return None
 
 
 def get_per_request_client(
@@ -90,34 +54,69 @@ def get_per_request_client(
     x_model: str | None = Header(default=None, alias="X-Model"),
     x_base_url: str | None = Header(default=None, alias="X-Base-Url"),
     x_provider: str | None = Header(default=None, alias="X-Provider"),
-    env_client: ChatClient = Depends(get_client),
+    env_client: ChatClient | None = Depends(get_client),
 ) -> ChatClient:
-    """Resolve the LLM client from per-request headers, else the env client.
+    """Resolve the LLM client from per-request headers.
 
-    Non-empty ``X-API-Key``/``X-Model``/``X-Base-Url`` headers override the
-    environment-configured :class:`OpenAIClient`; an absent/empty base URL falls
-    back to ``OPENAI_BASE_URL``. Without any recognized header the shared
-    environment client (or its dependency-override test fake) is used unchanged.
-
-    The API key is optional: the Settings menu is the intended source, and the
-    ``OPENAI_API_KEY`` env var is only a fallback. A real :class:`OpenAIClient`
-    with no key is allowed through when its base URL is loopback/private (a
-    keyless local model such as Ollama); otherwise the request fails 503 with a
-    message pointing at the Settings menu rather than the env var.
+    ``X-Provider`` is required on API routes (``local`` | ``openai`` |
+    ``openrouter``); the ``OPENAI_*`` environment variables are never read.
+    ``local`` requires ``X-Base-Url`` and ``X-Model`` and accepts an optional
+    ``X-API-Key``; named providers require ``X-API-Key`` and reject
+    ``X-Base-Url``. Without any ``X-*`` header the dependency-override fake
+    (test seam) is returned unchanged; otherwise 503 with a Settings pointer.
     """
     if not isinstance(x_provider, str):
         # Direct callers may omit the optional Header default.
         x_provider = None
     provider = (x_provider or "").strip().lower()
-    if provider == "server":
-        client: ChatClient = env_client
+    api_key = (x_api_key or "").strip()
+    model = (x_model or "").strip()
+    base_url = (x_base_url or "").strip()
+
+    if not provider:
+        if api_key or model or base_url:
+            raise HTTPException(
+                status_code=400,
+                detail="X-Provider is required when X-API-Key, X-Model or X-Base-Url is supplied",
+            )
+        if env_client is not None:
+            client = env_client
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "No LLM provider configured. Choose Local, OpenAI, or OpenRouter "
+                    "in the Settings menu (⚙ Settings)."
+                ),
+            )
+    elif provider == "local":
+        if not base_url:
+            raise HTTPException(
+                status_code=400,
+                detail="X-Provider: local requires X-Base-Url",
+            )
+        if not model:
+            raise HTTPException(
+                status_code=400,
+                detail="X-Provider: local requires X-Model",
+            )
+        try:
+            validate_local_base_url(base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        client = OpenAIClient(
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            local_only=True,
+        )
     elif provider in NAMED_PROVIDERS:
-        if x_base_url and x_base_url.strip():
+        if base_url:
             raise HTTPException(
                 status_code=400,
                 detail="X-Provider cannot be combined with X-Base-Url",
             )
-        if not (x_api_key or "").strip():
+        if not api_key:
             raise HTTPException(
                 status_code=503,
                 detail=(
@@ -125,24 +124,18 @@ def get_per_request_client(
                     "Add one in the Settings menu (⚙ Settings)."
                 ),
             )
-        base_url, default_model = NAMED_PROVIDERS[provider]
-        client = build_client_from_headers(
-            x_api_key, (x_model or "").strip() or default_model, base_url
+        base_url_fixed, default_model = NAMED_PROVIDERS[provider]
+        client = OpenAIClient(
+            api_key=api_key,
+            base_url=base_url_fixed,
+            model=model or default_model,
         )
-    elif provider in ("", "legacy"):
-        if not (
-            (x_api_key or "").strip()
-            or (x_model or "").strip()
-            or (x_base_url or "").strip()
-        ):
-            client = env_client
-        else:
-            client = build_client_from_headers(x_api_key, x_model, x_base_url)
     else:
         raise HTTPException(
             status_code=400,
             detail=f"Unknown X-Provider: {provider}",
         )
+
     if (
         isinstance(client, OpenAIClient)
         and not client.api_key.strip()

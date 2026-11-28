@@ -197,3 +197,76 @@ def test_chat_omits_authorization_for_keyless_local_client(monkeypatch):
     client.chat([{"role": "user", "content": "hi"}])
 
     assert "authorization" not in captured["headers"]
+
+
+def test_validate_local_base_url_accepts_loopback_rfc1918_and_tailscale_cgnat():
+    from open_tavern.story.client import validate_local_base_url
+
+    for url in (
+        "http://localhost:11434/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://[::1]:11434/v1",
+        "http://192.168.1.213:8000/v1",
+        "http://10.42.0.1:8000/v1",
+        "http://172.16.0.1:8000/v1",
+        "http://100.116.86.112:8000/v1",
+        "http://[fd7a:115c:a1e0::a130:5671]:8000/v1",
+    ):
+        validate_local_base_url(url)
+        assert is_local_base_url(url) is True
+
+
+def test_validate_local_base_url_accepts_hostname_resolving_to_local_ips(monkeypatch):
+    from open_tavern.story.client import validate_local_base_url
+
+    monkeypatch.setattr(
+        client_module.socket,
+        "getaddrinfo",
+        lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.116.86.112", 0))],
+    )
+    validate_local_base_url("http://huginn:8000/v1")
+    assert is_local_base_url("http://huginn:8000/v1") is True
+
+
+def test_validate_local_base_url_rejects_public_mixed_blocked_and_malformed_urls(monkeypatch):
+    from open_tavern.story.client import validate_local_base_url
+
+    for bad in (
+        "http://169.254.169.254/v1",
+        "http://0.0.0.0:11434/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "https://8.8.8.8/v1",
+        "http://localhost:11434/v1?foo=1",
+        "http://localhost:11434/v1#frag",
+        "http://user:pass@localhost:11434/v1",
+    ):
+        with pytest.raises(ValueError):
+            validate_local_base_url(bad)
+        assert is_local_base_url(bad) is False
+
+    # Mixed local + public DNS records must be rejected
+    monkeypatch.setattr(
+        client_module.socket,
+        "getaddrinfo",
+        lambda host, port: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.10", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ],
+    )
+    with pytest.raises(ValueError):
+        validate_local_base_url("http://dual.example.internal:8000/v1")
+
+
+def test_local_only_client_revalidates_against_public_rebinding_on_chat(monkeypatch):
+    addrs = [("100.116.86.112", 0)]
+    monkeypatch.setattr(
+        client_module.socket,
+        "getaddrinfo",
+        lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", a) for a in addrs],
+    )
+    client = OpenAIClient(
+        api_key="", base_url="http://huginn:8000/v1", model="llama3.2", local_only=True
+    )
+    addrs[:] = [("93.184.216.34", 0)]
+    with pytest.raises(LLMClientError):
+        client.chat([{"role": "user", "content": "hi"}])

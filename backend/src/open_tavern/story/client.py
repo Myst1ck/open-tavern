@@ -53,6 +53,27 @@ def _check_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return False
 
 
+#: Tailscale CGNAT range (100.64.0.0/10) — private-ish space used by Tailscale
+#: for mesh networking, so it is allowed for local model servers.
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_local_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return ``True`` when ``addr`` is a loopback, private, or Tailscale CGNAT address.
+
+    Blocked ranges (cloud metadata, link-local, unspecified, multicast) are
+    rejected first even though some are technically "private" per
+    ``ipaddress.is_private``.
+    """
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if _check_ip(addr):
+        return False
+    if addr.is_loopback or addr.is_private:
+        return True
+    return addr.version == 4 and addr in _CGNAT_NETWORK
+
+
 def _validate_base_url(url: str) -> None:
     """Reject base URLs that could be abused for SSRF.
 
@@ -74,6 +95,8 @@ def _validate_base_url(url: str) -> None:
         raise ValueError(f"invalid base URL: {url!r}") from exc
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError(f"base URL must be an absolute http(s) URL: {url!r}")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError(f"base URL must not contain userinfo, query or fragment: {url!r}")
     try:
         addr = ipaddress.ip_address(parts.hostname)
     except ValueError:
@@ -92,29 +115,55 @@ def _validate_base_url(url: str) -> None:
         raise ValueError(f"base URL host {parts.hostname!r} is not allowed")
 
 
-def is_local_base_url(url: str) -> bool:
-    """Return ``True`` when ``url`` points at a loopback/private host.
+def validate_local_base_url(url: str) -> None:
+    """Require ``url`` to point at a local OpenAI-compatible endpoint.
 
-    Local model servers (Ollama, LM Studio, llama.cpp) commonly run without an
-    API key, so callers use this to skip the key requirement for them. Only
-    literal ``localhost`` and loopback/private IP literals count; a hostname
-    that merely resolves to a private address is not treated as local.
+    Accepts ``http``/``https`` URLs with no userinfo, query or fragment whose
+    host is ``localhost``, a loopback/private/Tailscale-CGNAT IP literal, or a
+    hostname whose resolved addresses are all local. Cloud-metadata/link-local
+    SSRF ranges and public internet hosts are rejected. Unresolvable hostnames
+    are rejected (the send would fail on DNS anyway) except ``localhost``.
+    Raises ``ValueError`` for anything rejected.
     """
     try:
-        host = urlsplit(url).hostname
-    except ValueError:
-        return False
-    if not host:
-        return False
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise ValueError(f"invalid base URL: {url!r}") from exc
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"base URL must be an absolute http(s) URL: {url!r}")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError(f"base URL must not contain userinfo, query or fragment: {url!r}")
+    host = parts.hostname
     if host.lower() == "localhost":
-        return True
+        return
     try:
         addr = ipaddress.ip_address(host)
     except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            raise ValueError(f"base URL host {host!r} is not allowed") from None
+        if not infos:
+            raise ValueError(f"base URL host {host!r} is not allowed") from None
+        for info in infos:
+            if not _is_local_ip(ipaddress.ip_address(info[4][0])):
+                raise ValueError(f"base URL host {host!r} is not allowed") from None
+        return
+    if not _is_local_ip(addr):
+        raise ValueError(f"base URL host {host!r} is not allowed")
+
+
+def is_local_base_url(url: str) -> bool:
+    """Return ``True`` when ``url`` points at a loopback/private/local host.
+
+    Local model servers (Ollama, LM Studio, llama.cpp) commonly run without an
+    API key, so callers use this to skip the key requirement for them.
+    """
+    try:
+        validate_local_base_url(url)
+    except ValueError:
         return False
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    return addr.is_loopback or addr.is_private
+    return True
 
 
 #: Provider site URLs whose OpenAI-compatible API root differs from the site
@@ -160,6 +209,8 @@ class OpenAIClient:
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
+        *,
+        local_only: bool = False,
     ) -> None:
         self.api_key = (
             api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
@@ -171,7 +222,11 @@ class OpenAIClient:
                 else os.environ.get("OPENAI_BASE_URL", DEFAULT_BASE_URL)
             ).rstrip("/")
         )
-        _validate_base_url(self.base_url)
+        self.local_only = local_only
+        if self.local_only:
+            validate_local_base_url(self.base_url)
+        else:
+            _validate_base_url(self.base_url)
         self.model = (
             model
             if model is not None
@@ -201,7 +256,10 @@ class OpenAIClient:
         try:
             # Re-validate before sending: DNS may now resolve to a blocked
             # address that was not there at construction time.
-            _validate_base_url(self.base_url)
+            if self.local_only:
+                validate_local_base_url(self.base_url)
+            else:
+                _validate_base_url(self.base_url)
             response = _HTTP_CLIENT.post(
                 f"{self.base_url}/chat/completions",
                 json=payload,

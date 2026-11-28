@@ -17,7 +17,6 @@ import open_tavern.api.main as main_module
 import open_tavern.api.runtime as runtime_module
 from open_tavern.api import guards
 from open_tavern.api.llm import (
-    build_client_from_headers,
     get_client,
     get_per_request_client,
 )
@@ -441,62 +440,39 @@ def test_get_state_returns_current_state(storage):
     assert state["current_hp"] == state["max_hp"]
 
 
-def test_build_client_from_headers_partial_falls_back_to_env(monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_MODEL", raising=False)
-
-    client = build_client_from_headers(api_key="sk-test", model="")
-
-    assert client.api_key == "sk-test"
-    # No model supplied: fall back to OpenAIClient defaults.
-    assert client.model == "gpt-4o-mini"
-
-
-def test_build_client_from_headers_empty_values_overridden_by_env(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "env-key")
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://env:8000/v1")
-    monkeypatch.setenv("OPENAI_MODEL", "env-model")
-
-    client = build_client_from_headers(api_key=None, model=None)
-
-    assert client.api_key == "env-key"
-    assert client.base_url == "http://env:8000/v1"
-    assert client.model == "env-model"
-
-
-def test_get_per_request_client_honors_base_url_header(monkeypatch):
+def test_get_per_request_client_local_honors_base_url_header(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "env-key")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://env:8000/v1")
     monkeypatch.setenv("OPENAI_MODEL", "env-model")
 
     client = get_per_request_client(
+        x_provider="local",
         x_api_key="sk-test",
         x_model="llama3",
-        x_base_url="https://openrouter.ai/api/v1",
+        x_base_url="http://127.0.0.1:11434/v1",
     )
 
     assert isinstance(client, OpenAIClient)
     assert client.api_key == "sk-test"
     assert client.model == "llama3"
     # X-Base-Url is a recognized header: it overrides the env base URL.
-    assert client.base_url == "https://openrouter.ai/api/v1"
+    assert client.base_url == "http://127.0.0.1:11434/v1"
 
 
-def test_get_per_request_client_empty_base_url_falls_back_to_env(monkeypatch):
+def test_get_per_request_client_local_empty_base_url_raises_400(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "env-key")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://env:8000/v1")
     monkeypatch.setenv("OPENAI_MODEL", "env-model")
 
-    client = get_per_request_client(
-        x_api_key="sk-test",
-        x_model="llama3",
-        x_base_url="",
-    )
+    with pytest.raises(HTTPException) as excinfo:
+        get_per_request_client(
+            x_provider="local",
+            x_api_key="sk-test",
+            x_model="llama3",
+            x_base_url="",
+        )
 
-    assert isinstance(client, OpenAIClient)
-    # Empty X-Base-Url is dropped: env base URL applies.
-    assert client.base_url == "http://env:8000/v1"
+    assert excinfo.value.status_code == 400
 
 
 def test_get_per_request_client_header_key_works_without_env(monkeypatch):
@@ -504,6 +480,7 @@ def test_get_per_request_client_header_key_works_without_env(monkeypatch):
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
     client = get_per_request_client(
+        x_provider="openai",
         x_api_key="sk-from-settings",
         x_model=None,
         x_base_url=None,
@@ -518,8 +495,9 @@ def test_get_per_request_client_keyless_local_base_url_allowed(monkeypatch):
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
     client = get_per_request_client(
+        x_provider="local",
         x_api_key=None,
-        x_model=None,
+        x_model="llama3",
         x_base_url="http://localhost:11434/v1",
     )
 
@@ -547,12 +525,17 @@ def test_get_per_request_client_missing_key_points_to_settings(monkeypatch):
     assert "Settings" in excinfo.value.detail
 
 
-def test_build_client_from_headers_invalid_base_url_raises_400(monkeypatch):
+def test_get_per_request_client_invalid_base_url_raises_400(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
     with pytest.raises(HTTPException) as excinfo:
-        build_client_from_headers(api_key="sk-test", model="", base_url="not-a-url")
+        get_per_request_client(
+            x_provider="local",
+            x_api_key="sk-test",
+            x_model="llama3",
+            x_base_url="not-a-url",
+        )
 
     assert excinfo.value.status_code == 400
 
@@ -573,13 +556,16 @@ def test_x_base_url_header_blocked_by_endpoint(storage):
     assert not fake.calls  # blocked base URL rejected before any LLM call
 
 
-def test_build_client_from_headers_base_url_requires_api_key(monkeypatch):
+def test_get_per_request_client_local_base_url_requires_model(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "env-key")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://env:8000/v1")
 
     with pytest.raises(HTTPException) as excinfo:
-        build_client_from_headers(
-            api_key="", model="", base_url="https://openrouter.ai/api/v1"
+        get_per_request_client(
+            x_provider="local",
+            x_api_key="",
+            x_model="",
+            x_base_url="http://127.0.0.1:11434/v1",
         )
 
     assert excinfo.value.status_code == 400
