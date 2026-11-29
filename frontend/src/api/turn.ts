@@ -20,18 +20,19 @@ export async function sendAction(
   kind: ActionKind = "act",
   onRolls?: (rolls: RollOutcome[]) => void,
 ): Promise<ActionResponse> {
-  const { response, timer, signal } = await prepareRequest(
+  const { response, signal, cleanup } = await prepareRequest(
     `/sessions/${sessionId}/actions`,
     {
       method: "POST",
       body: JSON.stringify({ action, kind }),
     },
     LLM_TIMEOUT_MS,
+    { llm: true },
   );
 
   const reader = response.body?.getReader();
   if (reader === undefined) {
-    clearTimeout(timer);
+    cleanup();
     throw new ApiError(response.status, "Response body is not readable");
   }
 
@@ -65,7 +66,7 @@ export async function sendAction(
       }
     });
   } catch (err) {
-    clearTimeout(timer);
+    cleanup();
     try {
       await reader.cancel();
     } catch {
@@ -80,7 +81,7 @@ export async function sendAction(
     throw err;
   }
 
-  clearTimeout(timer);
+  cleanup();
   if (failure !== null) {
     throw failure;
   }

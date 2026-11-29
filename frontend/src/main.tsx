@@ -3,7 +3,13 @@ import "./styles.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
+import { loadSettings } from "./api/settings";
 import App from "./App";
+import { applyTheme } from "./theme";
+
+// Apply the persisted theme before React mounts so there is no flash of the
+// wrong palette.
+applyTheme(loadSettings().theme);
 
 /** Chromium-only event; not part of the standard TS DOM lib. */
 export interface BeforeInstallPromptEvent extends Event {

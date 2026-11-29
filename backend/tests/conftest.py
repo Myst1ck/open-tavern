@@ -13,6 +13,7 @@ def _reset_rate_limiters():
         guards.character_limiter,
         guards.create_limiter,
         guards.world_limiter,
+        guards.image_limiter,
         guards.delete_limiter,
         guards.item_limiter,
         guards.read_limiter,

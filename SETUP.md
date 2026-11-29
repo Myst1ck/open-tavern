@@ -21,7 +21,7 @@ Docker/Podman available. No separate DB/cache/queue services. Two containers tot
 | Backend  | http://127.0.0.1:8000/docs    | `GET /docs` → 200                                 | Swagger UI                             |
 | Frontend | http://<host-ip>:5173/tavern/ | `GET /tavern/` → 200 (`GET /` → 302 → `/tavern/`) | Vite-served HTML (app base `/tavern/`) |
 
-Backend binds `127.0.0.1` by default (`OPEN_TAVERN_BIND_HOST`, loopback only); frontend dev server binds `0.0.0.0`. Reachable at `http://localhost:<port>` locally. **Proxy architecture:** the frontend Vite server proxies `/sessions` and `/world` (plus `/tavern/sessions` + `/tavern/world`, `/tavern` prefix stripped) to `http://127.0.0.1:8000`, so remote (tailnet) browsers talk to the frontend origin only — the backend is never exposed off-host and no bearer token is used. Tailnet is the trust boundary.
+Backend binds `127.0.0.1` by default (`OPEN_TAVERN_BIND_HOST`, loopback only); frontend dev server binds `0.0.0.0`. Reachable at `http://localhost:<port>` locally. **Proxy architecture:** the frontend Vite server proxies `/sessions`, `/world`, and `/images` (plus `/tavern/sessions`, `/tavern/world`, and `/tavern/images`, `/tavern` prefix stripped) to `http://127.0.0.1:8000`, so remote (tailnet) browsers talk to the frontend origin only — the backend is never exposed off-host and no bearer token is used. Tailnet is the trust boundary.
 
 Note: no root `/` API route — `/` on :8000 returns 404 by design. Use `/sessions` or `/docs` for health.
 
@@ -31,9 +31,9 @@ Note: no root `/` API route — `/` on :8000 returns 404 by design. Use `/sessio
 
 | Variable                      | Default                     | Required | Description                                                                                                                                                            |
 | ----------------------------- | --------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`              | —                           | no       | OpenAI-compatible API key. Optional — app starts without it; AI calls return 503 until set (env or app config)                                                         |
-| `OPENAI_BASE_URL`             | `https://api.openai.com/v1` | no       | Provider base URL. Env-only — `X-Base-URL` header removed, not honored                                                                                                 |
-| `OPENAI_MODEL`                | `gpt-4o-mini`               | no       | Model to call                                                                                                                                                          |
+| `OPENAI_API_KEY`              | —                           | no       | Server-default text-generation key (Server provider). Optional — app starts without it; AI calls return 503 until set (env or app config)                              |
+| `OPENAI_BASE_URL`             | `https://api.openai.com/v1` | no       | Server-default provider base URL (Server provider). Env-only — `X-Base-Url` header honored only with a user key or a local/loopback URL; named providers never accept a URL |
+| `OPENAI_MODEL`                | `gpt-4o-mini`               | no       | Server-default model to call                                                                                                                                          |
 | `OPEN_TAVERN_DB`              | `open_tavern.db`            | no       | SQLite file path (relative to cwd)                                                                                                                                     |
 | `OPEN_TAVERN_BIND_HOST`       | `127.0.0.1`                 | no       | uvicorn bind host. Compose sets `0.0.0.0` (container network); host port binds the machine's Tailscale IP (see Production runtime)                                     |
 | `OPEN_TAVERN_TRUST_PROXY`     | — (unset)                   | no       | `=1` trusts `X-Forwarded-For` for rate-limit client keys. Default off — header ignored                                                                                 |
@@ -43,9 +43,9 @@ Note: no root `/` API route — `/` on :8000 returns 404 by design. Use `/sessio
 
 | Variable            | Default            | Required | Description                                                                                                                                                                                                                                               |
 | ------------------- | ------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VITE_API_BASE_URL` | `""` (same-origin) | no       | Backend base URL. Default empty → requests go to the page origin and Vite proxies `/sessions` + `/world` (and `/tavern/*` variants) to `http://127.0.0.1:8000`. Override only for non-proxied setups. Key present in `.env.example` as commented-out line |
+| `VITE_API_BASE_URL` | `""` (same-origin) | no       | Backend base URL. Default empty → requests go to the page origin and Vite proxies `/sessions` + `/world` + `/images` (and `/tavern/*` variants) to `http://127.0.0.1:8000`. Override only for non-proxied setups. Key present in `.env.example` as commented-out line |
 
-Backend has no `.env` file — export vars or run with env. `OPENAI_API_KEY` optional — app boots without it; AI features (character generation, GM narration) fail with 503 until key set via env or app config (Settings menu). A loopback/private Base URL (keyless local model, e.g. Ollama `http://localhost:11434/v1`) needs no key. Note: `podman-compose` reads a root `.env` for variable interpolation — that is compose-level, not a backend loader.
+Backend has no `.env` file — export vars or run with env. `OPENAI_API_KEY` optional — app boots without it; AI features (character generation, GM narration) fail with 503 until key set via env or app config (Settings menu). A loopback/private Base URL (keyless local model, e.g. Ollama `http://localhost:11434/v1`) needs no key. Named providers (OpenAI, OpenRouter) and image generation are configured per-browser in the Settings tab — see README. Note: `podman-compose` reads a root `.env` for variable interpolation — that is compose-level, not a backend loader.
 
 ## Install
 
@@ -89,7 +89,7 @@ Restart one with `systemctl --user restart <unit>`. Do not run a second copy on
 the same port.
 
 **No auth needed.** Backend binds loopback (`127.0.0.1`). The Vite dev server
-proxies `/sessions`, `/world`, and their `/tavern/*` variants to the backend, so the browser only ever talks
+proxies `/sessions`, `/world`, `/images`, and their `/tavern/*` variants to the backend, so the browser only ever talks
 to the frontend origin. Do not bind the backend to `0.0.0.0` — that would expose
 the API to the network.
 
@@ -98,8 +98,7 @@ the API to the network.
 Phases: **home → worldgen → character → play**. World generation is a dedicated
 step, not part of the home screen.
 
-1. **Home** — the home screen shows the settings panel (API key), the
-   saved tales list, and a **Create new tale** card. No session exists yet.
+1. **Home** — the home screen shows the saved tales list and a **Create new tale** card. Settings live in the **Settings** tab (⚙), not on the home screen. No session exists yet.
 2. **World generation** — click **Create new tale** to open the dedicated
    world-generation step, titled **Forge your world**. Describe a world in the
    textarea and click **Generate World**, or click **Surprise me** for a random
@@ -194,8 +193,8 @@ podman cp $(podman-compose ps -q backend):/data/open_tavern.db ./open_tavern.db
 ### Production runtime
 
 - `docker compose up --build` (or `podman-compose up --build`) builds and starts both containers.
-- Backend container binds `0.0.0.0` internally (compose sets `OPEN_TAVERN_BIND_HOST=0.0.0.0` so the frontend container reaches it over the docker network); the host port must bind loopback (`127.0.0.1:8000:8000` in `docker-compose.yml`) so the API is never exposed off-host. The frontend container proxies `/sessions` + `/world` to the backend over the docker network. ⚠️ `docker-compose.yml` currently maps `OPEN_TAVERN_BIND_IP` (default Tailscale IP) — change it to `127.0.0.1` to match this topology.
-- **No auth.** The frontend sends no `Authorization` header. The Settings panel `X-API-Key` field is an OpenAI-key override for LLM calls, not auth. Tailnet is the trust boundary — tailnet devices reach the frontend only. The Base URL field is BYO-key only: a request carrying `X-Base-Url` without its own `X-API-Key` is rejected with 400, so the server's `OPENAI_API_KEY` is never sent to a caller-chosen host.
+- Backend container binds `0.0.0.0` internally (compose sets `OPEN_TAVERN_BIND_HOST=0.0.0.0` so the frontend container reaches it over the docker network); the host port must bind loopback (`127.0.0.1:8000:8000` in `docker-compose.yml`) so the API is never exposed off-host. The frontend container proxies `/sessions` + `/world` + `/images` to the backend over the docker network. ⚠️ `docker-compose.yml` currently maps `OPEN_TAVERN_BIND_IP` (default Tailscale IP) — change it to `127.0.0.1` to match this topology.
+- **No auth.** The frontend sends no `Authorization` header. The Settings tab (⚙) holds Appearance (theme: dark/light/system), Text generation (Server/OpenAI/OpenRouter/Legacy) and Image generation (Off/OpenAI/OpenRouter, manual prompt only, may incur provider cost, uncached). The text `X-API-Key` field is an OpenAI-key override for LLM calls, not auth. Tailnet is the trust boundary — tailnet devices reach the frontend only. The Base URL field is BYO-key/local only: a request carrying `X-Base-Url` without its own `X-API-Key` is rejected with 400 (unless the URL is local/loopback), so the server's `OPENAI_API_KEY` is never sent to a caller-chosen host. Named providers (OpenAI/OpenRouter) never accept a URL. Preset keys are stored plaintext in browser `localStorage` (`open-tavern-settings`); the server env key lives in the backend environment and is never sent to the browser. Migrated legacy clients can still use their existing URL.
 - Runs as non-root user `appuser` (uid 10001); SQLite volume `backend-data` mounted at `/data` with `:Z` (SELinux).
 - `restart: unless-stopped` on both services.
 - Frontend `depends_on: backend: condition: service_healthy` — waits for backend health before starting.
@@ -263,8 +262,8 @@ curl -s -o /dev/null -w "%{http_code}\n" https://slave.tail7c13f3.ts.net/tavern/
 ## Remote Access (LAN / Tailscale)
 
 Frontend is same-origin: `frontend/src/api.ts` uses an empty base URL, so requests
-go to the page origin and the Vite server proxies `/sessions` + `/world` (and
-`/tavern/sessions` + `/tavern/world`, prefix stripped) to
+go to the page origin and the Vite server proxies `/sessions` + `/world` + `/images` (and
+`/tavern/sessions` + `/tavern/world` + `/tavern/images`, prefix stripped) to
 `http://127.0.0.1:8000`. No `VITE_API_BASE_URL` override needed.
 
 Required for remote access:
@@ -291,7 +290,7 @@ Frontend ships a service worker + web app manifest, so the app can be installed 
 
 **Offline behavior**
 
-- `GET /sessions` and `GET /world` are cached NetworkFirst with a 5-minute (300s) TTL — served from cache when offline, refreshed in the background when online.
+- `GET /sessions` and `GET /world` are cached NetworkFirst with a 5-minute (300s) TTL — served from cache when offline, refreshed in the background when online. `POST /images/generate` is not cached (`Cache-Control: no-store`).
 - Writes (`POST`/`PUT`/`DELETE`) are not cached and not retried — they require connectivity and fail fast. No Background Sync.
 
 **Update prompt**
