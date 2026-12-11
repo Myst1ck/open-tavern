@@ -69,7 +69,9 @@ export function DmStyleFields({
 export interface DmStylePanelProps {
   sessionId: string;
   value: DmStyle;
-  onChange: (next: DmStyle) => void;
+  /** Edits are tagged with the panel's session so the parent can drop late
+   *  writes from a save that outlived this session. */
+  onChange: (sessionId: string, next: DmStyle) => void;
 }
 
 /**
@@ -95,16 +97,16 @@ export default function DmStylePanel({
     setBusy(true);
     setError(null);
     setSaved(false);
-    onChange(draft);
+    onChange(sessionId, draft);
     try {
       const persisted = await updateSessionStyle(sessionId, draft);
       setDraft(persisted);
-      onChange(persisted);
+      onChange(sessionId, persisted);
       setSaved(true);
     } catch (err) {
       // Optimistic save failed: roll the draft and the parent state back.
       setDraft(previous);
-      onChange(previous);
+      onChange(sessionId, previous);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);

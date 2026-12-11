@@ -6,8 +6,9 @@ import { VitePWA } from "vite-plugin-pwa";
 // `tsc -b` type-checks without pulling in @types/node.
 declare const process: { env: Record<string, string | undefined> };
 
-// Dev PWA served under a subpath (https://brain.ts.net/tavern via tailscale serve).
-// Container prod serves at root; both are env-driven so one config covers both.
+// Dev PWA served under a subpath via tailscale serve
+// (https://muninn.tail7c13f3.ts.net). Container prod serves at root; both are
+// env-driven so one config covers both.
 const base = process.env.VITE_BASE ?? "/tavern/";
 
 const proxyTarget =
@@ -98,13 +99,15 @@ export default defineConfig({
       },
     }),
   ],
+  // Precise Tailscale FQDN + retained short aliases; a broad ".ts.net" suffix
+  // would admit unrelated tailnet hosts, so it is not used.
   server: {
     host: "0.0.0.0",
-    allowedHosts: ["brain", "muninn", ".ts.net"],
+    allowedHosts: ["brain", "muninn", "muninn.tail7c13f3.ts.net"],
     proxy: backendProxy,
   },
   preview: {
-    allowedHosts: ["brain", "muninn", ".ts.net"],
+    allowedHosts: ["brain", "muninn", "muninn.tail7c13f3.ts.net"],
     proxy: backendProxy,
   },
 });

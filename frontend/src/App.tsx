@@ -41,7 +41,7 @@ import InventoryGrid from "./components/InventoryGrid";
 import ItemModal from "./components/ItemModal";
 import ItemTooltip from "./components/ItemTooltip";
 import PlayTabs, { type PlayTabId } from "./components/PlayTabs";
-import SavedTalesList from "./components/SavedTalesList";
+import SavedTalesList, { UNTITLED_TALE_LABEL } from "./components/SavedTalesList";
 import SceneIllustration from "./components/SceneIllustration";
 import SettingsPanel from "./components/SettingsPanel";
 import StateView from "./components/StateView";
@@ -56,14 +56,14 @@ type Phase = "home" | "worldgen" | "character" | "play";
 type WorkspaceViewId = "home" | "settings";
 type WorkspaceDestinationId = WorkspaceViewId | "new-session";
 
-/** Persistent workspace destinations. A resumed campaign marks its saved tale
- *  instead, so only one destination owns the current indicator. */
-const WORKSPACE_DESTINATIONS: {
-  id: WorkspaceDestinationId;
+/** Top-level workspace destinations, listed before the sessions group. A
+ *  resumed campaign marks its saved tale instead, so only one destination
+ *  owns the current indicator. */
+const WORKSPACE_PRIMARY_DESTINATIONS: {
+  id: "home" | "settings";
   label: string;
 }[] = [
   { id: "home", label: "Home" },
-  { id: "new-session", label: "+ New session" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -163,6 +163,10 @@ export default function App() {
   const [setupBusy, setSetupBusy] = useState(false);
   const sessionRequestRef = useRef(0);
   const sessionsRequestRef = useRef(0);
+  // Latest open session, mirrored for late per-session callbacks: a save or
+  // load that outlives its session must not write another session's state.
+  const sessionRef = useRef<Session | null>(null);
+  sessionRef.current = session;
 
   const handleTurnComplete = useCallback((next: GameState) => {
     setState(next);
@@ -297,6 +301,15 @@ export default function App() {
     return ok;
   };
 
+  const handleDmStyleChange = (ownerId: string, next: DmStyle) => {
+    // A late save callback from a view that already left (session switched)
+    // must not overwrite the style of a different session.
+    if (sessionRef.current?.session_id !== ownerId) {
+      return;
+    }
+    setDmStyle(next);
+  };
+
   const handleStart = async (
     worldTheme: string,
     premise: string,
@@ -337,6 +350,8 @@ export default function App() {
   const handleBackToWorldGen = () => {
     // Abandon the pending session; accepting a world creates a new one.
     sessionRequestRef.current += 1;
+    // See handleBackToHome: clearing the lock abandoned loads leaves behind.
+    setBusy(false);
     setSession(null);
     setCharacter(null);
     setState(null);
@@ -348,6 +363,8 @@ export default function App() {
   const handleExitWorldGen = () => {
     // Leaving world generation discards any pending session/preview state.
     sessionRequestRef.current += 1;
+    // See handleBackToHome: clearing the lock abandoned loads leaves behind.
+    setBusy(false);
     setSession(null);
     setCharacter(null);
     setState(null);
@@ -462,6 +479,9 @@ export default function App() {
     // in-flight turn (e.g. mid-reveal) is abandoned, not awaited.
     turn.reset();
     sessionRequestRef.current += 1;
+    // The abandoned resume's guarded finally never runs, so clear the load
+    // lock here or navigation stays locked after the stale response drops.
+    setBusy(false);
     setSession(null);
     setCharacter(null);
     setState(null);
@@ -479,6 +499,8 @@ export default function App() {
     // stream and pending request before entering world generation.
     turn.reset();
     sessionRequestRef.current += 1;
+    // See handleBackToHome: clearing the lock abandoned loads leaves behind.
+    setBusy(false);
     setSession(null);
     setCharacter(null);
     setState(null);
@@ -557,50 +579,69 @@ export default function App() {
       <UpdateToast />
       <div className="workspace">
         <nav className="workspace-nav" aria-label="Workspace">
-          {WORKSPACE_DESTINATIONS.map((item) => {
-            const current = currentDestination === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                id={`workspace-nav-${item.id}`}
-                className="workspace-nav-item"
-                aria-current={current ? "page" : undefined}
-                disabled={item.id !== "settings" && navLocked}
-                onClick={() => {
-                  if (item.id === "new-session") {
-                    handleOpenNewSession();
-                    return;
-                  }
-                  if (item.id === "home") {
-                    handleBackToHome();
-                    return;
-                  }
-                  setView("settings");
-                }}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+          <div className="workspace-nav-primary">
+            {WORKSPACE_PRIMARY_DESTINATIONS.map((item) => {
+              const current = currentDestination === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  id={`workspace-nav-${item.id}`}
+                  className="workspace-nav-item"
+                  aria-current={current ? "page" : undefined}
+                  disabled={item.id !== "settings" && navLocked}
+                  onClick={() => {
+                    if (item.id === "home") {
+                      handleBackToHome();
+                      return;
+                    }
+                    setView("settings");
+                  }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
           <div
             className="workspace-nav-sessions"
             role="group"
-            aria-label="Available sessions"
+            aria-labelledby="workspace-nav-sessions-label"
           >
-            {sessions.map((saved) => (
-              <button
-                key={saved.id}
-                type="button"
-                className="workspace-nav-item workspace-nav-session"
-                title={saved.world_theme}
-                aria-current={currentSessionId === saved.id ? "page" : undefined}
-                disabled={navLocked}
-                onClick={() => handleSelectSession(saved.id)}
-              >
-                {saved.title}
-              </button>
-            ))}
+            <span
+              className="workspace-nav-group-label"
+              id="workspace-nav-sessions-label"
+            >
+              Sessions
+            </span>
+            <button
+              type="button"
+              id="workspace-nav-new-session"
+              className="workspace-nav-item"
+              aria-current={currentDestination === "new-session" ? "page" : undefined}
+              disabled={navLocked}
+              onClick={handleOpenNewSession}
+            >
+              + New session
+            </button>
+            <div className="workspace-nav-saved">
+              {sessions.map((saved) => {
+                const title = saved.title || UNTITLED_TALE_LABEL;
+                return (
+                  <button
+                    key={saved.id}
+                    type="button"
+                    className="workspace-nav-item workspace-nav-session"
+                    title={title}
+                    aria-current={currentSessionId === saved.id ? "page" : undefined}
+                    disabled={navLocked}
+                    onClick={() => handleSelectSession(saved.id)}
+                  >
+                    {title}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </nav>
         <main className="workspace-content">
@@ -636,12 +677,16 @@ export default function App() {
           </>
         )}
         {phase === "character" && session !== null && (
-          <CharacterCreationView
-            sessionId={session.session_id}
-            onCharacterCreated={handleCharacterCreated}
-            onBack={handleBackToWorldGen}
-            onBusyChange={setSetupBusy}
-          />
+          <>
+            {error !== null && <p className="error">{error}</p>}
+            <CharacterCreationView
+              key={session.session_id}
+              sessionId={session.session_id}
+              onCharacterCreated={handleCharacterCreated}
+              onBack={handleBackToWorldGen}
+              onBusyChange={setSetupBusy}
+            />
+          </>
         )}
         {phase === "play" && session !== null && (
           <>
@@ -658,9 +703,16 @@ export default function App() {
               </button>
               <PlayTabs active={playTab} onChange={setPlayTab} />
             </div>
+            {/* Errors surface on every tab; the campaign tab additionally
+                carries them inside Chat, so they are not duplicated there. */}
+            {playTab !== "campaign" && error !== null && (
+              <p className="error">{error}</p>
+            )}
             <div className="play-content">
               {/* Chat stays mounted so scroll position and input survive tab
-                  round-trips; hidden via CSS rather than unmounted. */}
+                  round-trips; hidden via CSS rather than unmounted. The
+                  session key remounts it on session switch, so one campaign's
+                  draft and scroll never leak into another. */}
               <div
                 className={`play-tab-panel${playTab === "campaign" ? "" : " play-tab-hidden"}`}
                 role="tabpanel"
@@ -669,6 +721,7 @@ export default function App() {
               >
                 <SceneIllustration key={session.session_id} image={settings.image} />
                 <Chat
+                  key={session.session_id}
                   entries={entries}
                   busy={busy}
                   error={error}
@@ -716,9 +769,10 @@ export default function App() {
                   aria-labelledby="play-tab-dm-style"
                 >
                   <DmStylePanel
+                    key={session.session_id}
                     sessionId={session.session_id}
                     value={dmStyle}
-                    onChange={setDmStyle}
+                    onChange={handleDmStyleChange}
                   />
                 </div>
               )}

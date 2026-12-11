@@ -1,6 +1,6 @@
 # Open Tavern — SETUP / Bring-Up Playbook
 
-Authoritative bring-up doc. Fresh machine → follow this. Generated 2026-08-28 by `/up`. Refreshed 2026-09-08 by `/up` — verified bring-up, all endpoints 200. Refreshed 2026-09-11 — auth/bind/proxy env vars, compose runtime, migration runner documented. Refreshed 2026-09-20 — SELinux `:Z` volume, uid 10001 ownership fix, token requirement under compose, frontend `Created`-state quirk. Refreshed 2026-09-20 (later) — backend host port now binds Tailscale IP (not loopback), CORS middleware order fix, podman-compose stale-image gotcha. Refreshed 2026-09-20 — start flow now world generation (textarea → Generate World → preview → Accept) before character creation. Refreshed 2026-09-21 — frontend image build chain fixed (pnpm pin, Node 22 base, workspace COPY, .dockerignore, preview CMD); both images rebuilt, endpoints 200. Refreshed 2026-09-21 (later) — start flow is now home → worldgen (**Forge your world**) → character → play; world generation moved off the home screen to a dedicated step entered via the **Create new tale** card. Refreshed 2026-09-21 (local mode) — local start documented with root `.env` sourcing (backend has no `.env` loader); uvicorn :8000 + vite :5173 verified 200. Refreshed 2026-09-21 (proxy architecture) — bearer-token auth removed from frontend; backend binds `127.0.0.1:8000` (localhost-only), Vite on `0.0.0.0:5173` proxies `/sessions` + `/world` to backend, tailnet devices reach frontend only. Refreshed 2026-09-21 (PWA) — installable app: header install button (desktop), Share → Add to Home Screen (iOS), NetworkFirst cache for `GET /sessions` + `/world` (300s TTL), update toast, secure-context requirement (Tailscale HTTPS / localhost). Refreshed 2026-10-10 (local) — local re-verified (stack already running): app served under `/tavern/` base (`GET /` → 302 → `/tavern/` → 200); `/tavern/sessions` + `/tavern/world` proxy variants documented; root `.env` sourcing added to Start.
+Authoritative bring-up doc. Fresh machine → follow this. Generated 2026-08-28 by `/up`. Refreshed 2026-09-08 by `/up` — verified bring-up, all endpoints 200. Refreshed 2026-09-11 — auth/bind/proxy env vars, compose runtime, migration runner documented. Refreshed 2026-09-20 — SELinux `:Z` volume, uid 10001 ownership fix, token requirement under compose, frontend `Created`-state quirk. Refreshed 2026-09-20 (later) — backend host port now binds Tailscale IP (not loopback), CORS middleware order fix, podman-compose stale-image gotcha. Refreshed 2026-09-20 — start flow now world generation (textarea → Generate World → preview → Accept) before character creation. Refreshed 2026-09-21 — frontend image build chain fixed (pnpm pin, Node 22 base, workspace COPY, .dockerignore, preview CMD); both images rebuilt, endpoints 200. Refreshed 2026-09-21 (later) — start flow is now home → worldgen (**Forge your world**) → character → play; world generation moved off the home screen to a dedicated step entered via the **Create new tale** card. Refreshed 2026-09-21 (local mode) — local start documented with root `.env` sourcing (backend has no `.env` loader); uvicorn :8000 + vite :5173 verified 200. Refreshed 2026-09-21 (proxy architecture) — bearer-token auth removed from frontend; backend binds `127.0.0.1:8000` (localhost-only), Vite on `0.0.0.0:5173` proxies `/sessions` + `/world` to backend, tailnet devices reach frontend only. Refreshed 2026-09-21 (PWA) — installable app: header install button (desktop), Share → Add to Home Screen (iOS), NetworkFirst cache for `GET /sessions` + `/world` (300s TTL), update toast, secure-context requirement (Tailscale HTTPS / localhost). Refreshed 2026-10-10 (local) — local re-verified (stack already running): app served under `/tavern/` base (`GET /` → 302 → `/tavern/` → 200); `/tavern/sessions` + `/tavern/world` proxy variants documented; root `.env` sourcing added to Start. Refreshed 2026-12-11 (local, muninn) — detached `/up local` run: sibling worktree (`feat/settings-overhaul`) stack stopped with user approval, this worktree's backend :8000 + vite :5173 started detached with pid/log files under `/tmp` (see "Local mode — detached").
 
 ## Architecture
 
@@ -87,6 +87,39 @@ On brain both services run as systemd user units, enabled at login
 
 Restart one with `systemctl --user restart <unit>`. Do not run a second copy on
 the same port.
+
+### Local mode — detached (`/up local` on muninn)
+
+`/up local` starts both services detached (`setsid`, logs appended, stdin
+closed). State lives under `/tmp`, never in the git tree:
+
+| Item              | Path                                                          |
+| ----------------- | ------------------------------------------------------------- |
+| Backend pid file  | `/tmp/opencode-up-settings-session-menu.pid` (uvicorn reloader, pgid leader) |
+| Frontend pid file | `/tmp/opencode-up-settings-session-menu.frontend.pid` (pnpm → vite, pgid leader) |
+| Log (both apps)   | `/tmp/opencode-up-settings-session-menu.log`                  |
+
+Stop both:
+
+```bash
+kill -TERM -- -$(cat /tmp/opencode-up-settings-session-menu.pid) \
+              -$(cat /tmp/opencode-up-settings-session-menu.frontend.pid)
+```
+
+Health: `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/sessions` → `200`;
+`http://127.0.0.1:5173/tavern/` → `200` (`/` → `302`).
+
+Gotchas:
+
+- Only one stack can own :8000/:5173. On 2026-12-11 a sibling worktree
+  (`feat/settings-overhaul`) held both ports; it was stopped (user-approved)
+  before this worktree's stack started. Before assuming the pid files are
+  yours, check `ss -ltnp` for foreign PIDs.
+- No root `.env` exists right now; the backend boots without it (AI features
+  503 until a key is set via env or the in-app Settings menu). The launcher
+  sources a root `.env` when present (`set -a; . ./.env; set +a`).
+- `tailscale serve` maps `/open-tavern` → `127.0.0.1:5173`, so the tailnet URL
+  always serves whichever stack owns :5173.
 
 **No auth needed.** Backend binds loopback (`127.0.0.1`). The Vite dev server
 proxies `/sessions`, `/world`, `/images`, and their `/tavern/*` variants to the backend, so the browser only ever talks
