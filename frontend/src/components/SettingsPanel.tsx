@@ -3,17 +3,28 @@ import { type FormEvent, useState } from "react";
 import {
   DEFAULT_LOCAL_IMAGE_BASE_URL,
   DEFAULT_LOCAL_TEXT_BASE_URL,
+  firstInvalidCategory,
   type ImageProvider,
   sanitizeAscii,
+  type SettingsCategoryId,
+  type SettingsErrors,
   type TavernSettings,
   type TextProvider,
   type Theme,
   validateSettings,
 } from "../api/settings";
 
+const SETTINGS_CATEGORIES: ReadonlyArray<{ id: SettingsCategoryId; label: string }> = [
+  { id: "appearance", label: "Appearance" },
+  { id: "text", label: "Text generation" },
+  { id: "image", label: "Image generation" },
+];
+
 interface SettingsPanelProps {
   initial: TavernSettings;
   onSave: (settings: TavernSettings) => boolean;
+  /** Starting category; defaults to Appearance. */
+  initialCategory?: SettingsCategoryId;
 }
 
 const TEXT_PROVIDER_OPTIONS: ReadonlyArray<{ value: TextProvider; label: string }> = [
@@ -62,13 +73,19 @@ const IMAGE_MODEL_EXAMPLE: Record<string, string> = {
 
 /**
  * Full-page settings sections: Appearance, Text generation, Image generation.
- * Independent provider/model/key per modality.
+ * One shared form draft across categories; a single form so saving always
+ * persists the whole draft regardless of the visible category.
  */
-export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
+export default function SettingsPanel({
+  initial,
+  onSave,
+  initialCategory = "appearance",
+}: SettingsPanelProps) {
   const [draft, setDraft] = useState<TavernSettings>(initial);
+  const [category, setCategory] = useState<SettingsCategoryId>(initialCategory);
   const [saved, setSaved] = useState(false);
   const [denied, setDenied] = useState(false);
-  const [errors, setErrors] = useState<{ text?: string; image?: string }>({});
+  const [errors, setErrors] = useState<SettingsErrors>({});
 
   const resetStatus = () => {
     setSaved(false);
@@ -79,8 +96,13 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     const validation = validateSettings(draft);
-    if (validation.text || validation.image) {
+    const invalid = firstInvalidCategory(validation);
+    if (invalid) {
       setErrors(validation);
+      // Reveal the first invalid category so the error is never reported
+      // against a hidden field; the form is noValidate, so the browser
+      // cannot block or focus hidden inputs either.
+      setCategory(invalid);
       setSaved(false);
       setDenied(false);
       return;
@@ -146,6 +168,29 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
         never stores or sees your key.
       </p>
       <form onSubmit={handleSubmit} noValidate>
+        <div className="settings-categories" role="group" aria-label="Settings sections">
+          {SETTINGS_CATEGORIES.map((item) => {
+            const selected = category === item.id;
+            const flagged =
+              (item.id === "text" && errors.text !== undefined) ||
+              (item.id === "image" && errors.image !== undefined);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`settings-category${selected ? " active" : ""}`}
+                aria-pressed={selected}
+                onClick={() => setCategory(item.id)}
+              >
+                {item.label}
+                {flagged && (
+                  <span className="settings-category-flag" aria-hidden="true">!</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {category === "appearance" && (
         <section className="settings-section" aria-labelledby="settings-appearance-heading">
           <h3 id="settings-appearance-heading">Appearance</h3>
           <label htmlFor="settings-theme">Theme</label>
@@ -162,7 +207,9 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
             System follows your OS color-scheme preference.
           </p>
         </section>
+        )}
 
+        {category === "text" && (
         <section className="settings-section" aria-labelledby="settings-text-heading">
           <h3 id="settings-text-heading">Text generation</h3>
           <label htmlFor="settings-provider">Provider</label>
@@ -236,7 +283,9 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
           </p>
           {errors.text && <p className="settings-error" role="alert">{errors.text}</p>}
         </section>
+        )}
 
+        {category === "image" && (
         <section className="settings-section" aria-labelledby="settings-image-heading">
           <h3 id="settings-image-heading">Image generation</h3>
           <label htmlFor="settings-image-provider">Provider</label>
@@ -312,6 +361,7 @@ export default function SettingsPanel({ initial, onSave }: SettingsPanelProps) {
           )}
           {errors.image && <p className="settings-error" role="alert">{errors.image}</p>}
         </section>
+        )}
 
         <div className="settings-actions">
           <button type="submit">Save settings</button>

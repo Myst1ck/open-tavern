@@ -13,7 +13,7 @@ export interface ThemeMeta {
 
 /** Hex used for the <meta name="theme-color"> tag per resolved theme. */
 export function themeColorFor(resolved: ResolvedTheme): string {
-  return resolved === "dark" ? "#1a120b" : "#f5efe4";
+  return resolved === "dark" ? "#0f1115" : "#f5efe4";
 }
 
 export function resolveTheme(theme: Theme, prefersDark: boolean): ResolvedTheme {

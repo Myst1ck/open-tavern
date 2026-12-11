@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import { DEFAULT_DM_STYLE } from "../api/style";
 import type { DmStyle } from "../api/types";
@@ -12,6 +12,8 @@ export interface WorldGenViewProps {
     style: DmStyle,
   ) => Promise<void> | void;
   onBack: () => void;
+  /** Reports whether a create request is in flight. */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 interface WorldPreview {
@@ -28,13 +30,24 @@ function toMessage(err: unknown): string {
  * surprised); the backend returns a theme + premise, which the player may
  * regenerate or accept. No session exists until "Accept" is clicked.
  */
-export default function WorldGenView({ onAccept, onBack }: WorldGenViewProps) {
+export default function WorldGenView({
+  onAccept,
+  onBack,
+  onBusyChange,
+}: WorldGenViewProps) {
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<WorldPreview | null>(null);
   const [lastSurprise, setLastSurprise] = useState(false);
   const [style, setStyle] = useState<DmStyle>(DEFAULT_DM_STYLE);
+
+  // Report in-flight creates to the workspace; cleanup clears the flag on
+  // unmount so a view that leaves mid-request cannot lock navigation.
+  useEffect(() => {
+    onBusyChange?.(busy);
+    return () => onBusyChange?.(false);
+  }, [busy, onBusyChange]);
 
   const handleGenerate = async (surprise: boolean) => {
     if (busy) {
