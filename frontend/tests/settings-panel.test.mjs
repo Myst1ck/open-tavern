@@ -13,17 +13,16 @@ const server = await createServer({
   plugins: [react()],
 });
 
-const { default: SettingsPanel } = await server.ssrLoadModule(
-  "/src/components/SettingsPanel.tsx",
-);
+const panelModule = await server.ssrLoadModule("/src/components/SettingsPanel.tsx");
+const SettingsPanel = panelModule.default;
 
-const { validateSettings, sanitizeAscii } = await import(
+const { validateSettings, sanitizeAscii, firstInvalidCategory } = await import(
   "../src/api/settings.ts"
 );
 
-function render(initial, onSave = () => true) {
+function render(initial, props = {}) {
   return renderToString(
-    createElement(SettingsPanel, { initial, onSave }),
+    createElement(SettingsPanel, { initial, onSave: () => true, ...props }),
   );
 }
 
@@ -36,6 +35,68 @@ function settings(overrides = {}) {
     ...overrides,
   };
 }
+
+describe("SettingsPanel category semantics", () => {
+  it("renders Appearance, Text generation and Image generation as native buttons", () => {
+    const html = render(settings());
+    for (const label of ["Appearance", "Text generation", "Image generation"]) {
+      assert.match(
+        html,
+        new RegExp(`<button[^>]*>[\\s\\S]*?${label}[\\s\\S]*?</button>`),
+        `missing category button ${label}`,
+      );
+    }
+    // Native buttons keep default keyboard behavior (Enter/Space); no
+    // role="tab"/tabIndex juggling required.
+    assert.doesNotMatch(html, /role="tab"/);
+  });
+
+  it("defaults to the Appearance category with aria-pressed marking the selection", () => {
+    const html = render(settings());
+    const appearance = html.match(/<button[^>]*>[^<]*Appearance[\s\S]*?<\/button>/);
+    assert.ok(appearance, "missing Appearance button");
+    assert.match(appearance[0], /aria-pressed="true"/);
+    const text = html.match(/<button[^>]*>[^<]*Text generation[\s\S]*?<\/button>/);
+    assert.ok(text, "missing Text generation button");
+    assert.match(text[0], /aria-pressed="false"/);
+  });
+
+  it("shows only the Appearance section by default: theme select, no provider fields", () => {
+    const html = render(settings());
+    assert.match(html, /id="settings-theme"/);
+    assert.doesNotMatch(html, /id="settings-provider"/);
+    assert.doesNotMatch(html, /id="settings-text-model"/);
+    assert.doesNotMatch(html, /id="settings-image-provider"/);
+    assert.doesNotMatch(html, /id="settings-image-model"/);
+  });
+
+  it("initialCategory text renders the text section and hides appearance/image fields", () => {
+    const html = render(settings(), { initialCategory: "text" });
+    assert.match(html, /id="settings-provider"/);
+    assert.match(html, /id="settings-text-model"/);
+    assert.doesNotMatch(html, /id="settings-theme"/);
+    assert.doesNotMatch(html, /id="settings-image-provider"/);
+  });
+
+  it("initialCategory image renders the image section and hides text fields", () => {
+    const html = render(settings(), { initialCategory: "image" });
+    assert.match(html, /id="settings-image-provider"/);
+    assert.doesNotMatch(html, /id="settings-provider"/);
+    assert.doesNotMatch(html, /id="settings-theme"/);
+  });
+
+  it("keeps a single form with noValidate so native validation cannot block hidden fields", () => {
+    const html = render(settings());
+    assert.match(html, /<form[^>]*noValidate/);
+  });
+
+  it("firstInvalidCategory reveals text before image and null when valid", () => {
+    assert.equal(firstInvalidCategory({}), null);
+    assert.equal(firstInvalidCategory({ text: "bad" }), "text");
+    assert.equal(firstInvalidCategory({ image: "bad" }), "image");
+    assert.equal(firstInvalidCategory({ text: "bad", image: "bad" }), "text");
+  });
+});
 
 describe("SettingsPanel SSR render", () => {
   it("renders Appearance, Text generation and Image generation sections", () => {
@@ -55,7 +116,7 @@ describe("SettingsPanel SSR render", () => {
   });
 
   it("renders Local (OpenAI-compatible) in both text and image dropdowns", () => {
-    const html = render(settings());
+    const html = render(settings(), { initialCategory: "text" });
     assert.match(html, /Local \(OpenAI-compatible\)/);
     assert.doesNotMatch(html, /Server \(env\)/);
     assert.doesNotMatch(html, /Legacy \(custom base URL\)/);
@@ -66,6 +127,7 @@ describe("SettingsPanel SSR render", () => {
       settings({
         text: { provider: "local", model: "llama3", apiKey: "", baseUrl: "http://localhost:11434/v1" },
       }),
+      { initialCategory: "text" },
     );
     assert.match(html, /id="settings-base-url"/);
     assert.match(html, /id="settings-api-key"/);
@@ -78,6 +140,7 @@ describe("SettingsPanel SSR render", () => {
       settings({
         text: { provider: "openai", model: "", apiKey: "", baseUrl: "" },
       }),
+      { initialCategory: "text" },
     );
     assert.match(html, /OpenAI API key/);
     assert.match(html, /id="settings-text-model"/);
@@ -89,13 +152,14 @@ describe("SettingsPanel SSR render", () => {
       settings({
         text: { provider: "openrouter", model: "", apiKey: "", baseUrl: "" },
       }),
+      { initialCategory: "text" },
     );
     assert.match(html, /OpenRouter API key/);
     assert.match(html, /id="settings-text-model"/);
   });
 
   it("image section: off default, no key/model required", () => {
-    const html = render(settings());
+    const html = render(settings(), { initialCategory: "image" });
     assert.match(html, /id="settings-image-provider"/);
     assert.match(html, /value="off"/);
     assert.doesNotMatch(html, /id="settings-image-model"/);
@@ -106,6 +170,7 @@ describe("SettingsPanel SSR render", () => {
       settings({
         image: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:8000/v1" },
       }),
+      { initialCategory: "image" },
     );
     assert.match(html, /id="settings-image-base-url"/);
     assert.match(html, /id="settings-image-api-key"/);
@@ -117,6 +182,7 @@ describe("SettingsPanel SSR render", () => {
       settings({
         image: { provider: "openai", model: "", apiKey: "", baseUrl: "" },
       }),
+      { initialCategory: "image" },
     );
     assert.match(html, /OpenAI image API key|OpenAI API key/);
     assert.match(html, /id="settings-image-model"/);
@@ -138,6 +204,7 @@ describe("SettingsPanel SSR render", () => {
       settings({
         text: { provider: "openai", model: "", apiKey: "", baseUrl: "" },
       }),
+      { initialCategory: "text" },
     );
     assert.match(html, /gpt-4o-mini/);
   });

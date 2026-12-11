@@ -7,18 +7,22 @@
       name="description"
       content="Open Tavern — an AI-driven fantasy text adventure."
     />
-    <meta name="theme-color" content="#1a120b" />
+    <meta name="theme-color" content="#0f1115" />
     <script>
       // Apply the persisted theme before first paint to avoid a palette flash.
       (function () {
+        var theme = "dark";
         try {
           var raw = localStorage.getItem("open-tavern-settings");
-          var theme = raw ? JSON.parse(raw).theme : "dark";
+          theme = raw ? JSON.parse(raw).theme : "dark";
           if (theme !== "dark" && theme !== "light" && theme !== "system") theme = "dark";
-          document.documentElement.setAttribute("data-theme", theme);
         } catch (e) {
-          document.documentElement.setAttribute("data-theme", "dark");
+          theme = "dark";
         }
+        document.documentElement.setAttribute("data-theme", theme);
+        var prefersDark = typeof window.matchMedia !== "function" || window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.content = theme === "light" || (theme === "system" && !prefersDark) ? "#f5efe4" : "#0f1115";
       })();
     </script>
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
