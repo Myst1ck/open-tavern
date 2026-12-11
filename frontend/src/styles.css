@@ -184,12 +184,23 @@ body {
 }
 
 /* Persistent workspace navigation: a column beside the content on wide
-   screens, stacked above it on narrow ones (see the 720px rule). */
+   screens, stacked above it on narrow ones (see the 720px rule). min-width
+   keeps the column bounded so long nowrap titles scroll or truncate inside
+   it instead of stretching the flex item past its basis. */
 .workspace-nav {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
   flex: 0 0 11rem;
+  min-width: 0;
+}
+
+/* Top-level destinations row (Home, Settings): a column on desktop, a row
+   above the Sessions group on narrow screens (see the 720px rules). */
+.workspace-nav-primary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 .workspace-nav-item {
@@ -239,6 +250,11 @@ body {
   .workspace-nav-item {
     flex: 1;
     text-align: center;
+  }
+
+  .workspace-nav-primary {
+    flex: 1;
+    flex-direction: row;
   }
 }
 
@@ -1897,6 +1913,15 @@ a:focus-visible {
   border-top: 1px solid var(--border);
 }
 
+/* Saved entries live in their own wrapper: the group label and New session
+   stay put while this list alone scrolls horizontally on narrow screens. */
+.workspace-nav-saved {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
 .workspace-nav-session {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1906,14 +1931,25 @@ a:focus-visible {
 @media (max-width: 720px) {
   .workspace-nav {
     flex-wrap: wrap;
+    min-width: 0;
   }
 
+  /* Label and New session share the first row; the saved wrapper takes the
+     next full row and scrolls inside itself, so the page never grows. */
   .workspace-nav-sessions {
     flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
     flex-basis: 100%;
-    overflow-x: auto;
+    min-width: 0;
     margin-top: 0.25rem;
     padding-top: 0.5rem;
+  }
+
+  .workspace-nav-saved {
+    flex-basis: 100%;
+    flex-direction: row;
+    overflow-x: auto;
   }
 
   .workspace-nav-session {

@@ -2,6 +2,9 @@ import { type FormEvent, useState } from "react";
 
 import type { SessionSummary } from "../api/types";
 
+/** Shared fallback label for a saved tale without a title. */
+export const UNTITLED_TALE_LABEL = "Untitled tale";
+
 interface SavedTalesListProps {
   sessions: SessionSummary[];
   busy: boolean;
@@ -107,7 +110,7 @@ export default function SavedTalesList({
               >
                 <div className="tale-info">
                   <span className="tale-title">
-                    {session.title || "Untitled tale"}
+                    {session.title || UNTITLED_TALE_LABEL}
                   </span>
                   <span className="tale-meta muted">
                     {session.world_theme} ·{" "}

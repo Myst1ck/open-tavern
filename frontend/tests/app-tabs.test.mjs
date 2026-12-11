@@ -94,11 +94,41 @@ it("renders the persistent header with brand and accent mark", () => {
   assert.match(header, /class="brand-mark"/);
 });
 
-it("renders workspace navigation with Home, New session, and Settings", () => {
+it("renders workspace navigation with Home and Settings first, then the Sessions group", () => {
   assert.match(html, /<nav class="workspace-nav" aria-label="Workspace"/);
+  const nav = html.slice(
+    html.indexOf('<nav class="workspace-nav"'),
+    html.indexOf("</nav>") + "</nav>".length,
+  );
+  const primary = nav.match(/<div class="workspace-nav-primary">([\s\S]*?)<\/div>/);
+  assert.ok(primary, "missing workspace-nav-primary wrapper");
+  assert.ok(
+    primary[1].indexOf('id="workspace-nav-home"') <
+      primary[1].indexOf('id="workspace-nav-settings"'),
+    "Home must precede Settings in the primary row",
+  );
   assert.match(navItem("home"), />Home<\/button>$/);
-  assert.match(navItem("new-session"), />\+ New session<\/button>$/);
   assert.match(navItem("settings"), />Settings<\/button>$/);
+
+  const groupTag = nav.match(/<div[^>]*class="workspace-nav-sessions"[^>]*>/);
+  assert.ok(groupTag, "missing sessions group");
+  assert.match(groupTag[0], /role="group"/);
+  assert.match(groupTag[0], /aria-labelledby="workspace-nav-sessions-label"/);
+  assert.ok(
+    nav.indexOf(groupTag[0]) > nav.indexOf('id="workspace-nav-settings"'),
+    "the Sessions group must follow the primary destinations",
+  );
+  const group = nav.slice(nav.indexOf(groupTag[0]));
+  assert.match(
+    group,
+    /<span[^>]*id="workspace-nav-sessions-label"[^>]*>Sessions<\/span>/,
+    "the group needs a visible label",
+  );
+  // New session lives inside the group and stays reachable with no saved entries.
+  assert.ok(
+    group.indexOf('id="workspace-nav-new-session"') < group.indexOf("</div>"),
+  );
+  assert.match(group, />\+ New session<\/button>/);
 });
 
 it("marks exactly one current destination, Home by default", () => {
@@ -145,6 +175,68 @@ it("stacks the workspace navigation on narrow screens", () => {
     css,
     /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\.workspace-nav\s*\{[^}]*flex-direction:\s*row/,
   );
+});
+
+it("lays out Home and Settings as a row with the Sessions group below on narrow screens", () => {
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\.workspace-nav-primary\s*\{[^}]*flex-direction:\s*row/,
+  );
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\.workspace-nav-sessions\s*\{[^}]*flex-basis:\s*100%/,
+  );
+});
+
+it("keeps the group label and New session outside a separate saved-list wrapper", () => {
+  // DOM boundary: inside the Sessions group the label and New session come
+  // first; saved entries live in their own wrapper that closes inside the
+  // group, before the nav ends.
+  assert.match(
+    html,
+    /<div class="workspace-nav-sessions"[^>]*>[\s\S]*?<span[^>]*id="workspace-nav-sessions-label"[\s\S]*?<button[^>]*id="workspace-nav-new-session"[\s\S]*?<div class="workspace-nav-saved"><\/div><\/div><\/nav>/,
+  );
+});
+
+it("scrolls only the saved-session list on narrow screens, never the page", () => {
+  // The group itself must not scroll: its label and New session stay visible.
+  assert.doesNotMatch(
+    css,
+    /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\.workspace-nav-sessions\s*\{[^}]*overflow-x:\s*auto/,
+  );
+  // A dedicated wrapper is the bounded horizontal scroll container.
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\.workspace-nav-saved\s*\{[^}]*overflow-x:\s*auto/,
+  );
+  // The wrapper never pushes its bounded width past the nav.
+  assert.match(css, /\.workspace-nav-saved\s*\{[^}]*min-width:\s*0/);
+  // Saved entries keep natural width up to a bound and scroll inside it.
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\.workspace-nav-session\s*\{[^}]*flex:\s*0 0 auto/,
+  );
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\.workspace-nav-session\s*\{[^}]*max-width:\s*[\d.]+rem/,
+  );
+});
+
+it("keeps the desktop column with truncated saved titles and visible focus", () => {
+  // Desktop: the saved wrapper stays a vertical list under New session.
+  assert.match(css, /\.workspace-nav-saved\s*\{[^}]*flex-direction:\s*column/);
+  // The nav column itself stays bounded: a long nowrap title must not blow
+  // it out through the flex item's automatic minimum size.
+  assert.match(
+    css,
+    /\.workspace-nav\s*\{[^}]*flex:\s*0 0 11rem;[^}]*min-width:\s*0/,
+  );
+  // Long titles truncate visually on desktop ...
+  assert.match(css, /\.workspace-nav-session\s*\{[^}]*overflow:\s*hidden/);
+  assert.match(css, /\.workspace-nav-session\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(css, /\.workspace-nav-session\s*\{[^}]*white-space:\s*nowrap/);
+  // ... and keyboard focus stays visible on nav items.
+  assert.match(css, /\.workspace-nav-item:focus-visible/);
 });
 
 it("renders saved tales as compact cards with real title, theme, and character", () => {
