@@ -117,12 +117,15 @@ interface CharacterCreationViewProps {
   onCharacterCreated: (character: CharacterSheet) => void;
   /** Return to world generation; accepting a world starts a fresh session. */
   onBack: () => void;
+  /** Reports whether a create request is in flight. */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export default function CharacterCreationView({
   sessionId,
   onCharacterCreated,
   onBack,
+  onBusyChange,
 }: CharacterCreationViewProps) {
   const [values, setValues] = useState<Record<StepKey, string>>({
     name: "",
@@ -153,6 +156,13 @@ export default function CharacterCreationView({
   const [refineBusy, setRefineBusy] = useState(false);
   const [refineError, setRefineError] = useState<string | null>(null);
   const [refineNote, setRefineNote] = useState<string | null>(null);
+
+  // Report in-flight creates to the workspace; cleanup clears the flag on
+  // unmount so a view that leaves mid-request cannot lock navigation.
+  useEffect(() => {
+    onBusyChange?.(busy);
+    return () => onBusyChange?.(false);
+  }, [busy, onBusyChange]);
 
   // Persist draft with a short debounce instead of on every keystroke.
   useEffect(() => {

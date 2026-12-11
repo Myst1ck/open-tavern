@@ -256,6 +256,20 @@ export function imageSettingsHeaders(settings: TavernSettings): Record<string, s
 }
 
 /**
+ * First category carrying a validation error (text before image, matching
+ * validateSettings order); null when the draft is valid. Drives the
+ * controlled validation flow: submit reveals the first invalid category so
+ * the error is never reported against a hidden field.
+ */
+export type SettingsCategoryId = "appearance" | "text" | "image";
+
+export function firstInvalidCategory(errors: SettingsErrors): SettingsCategoryId | null {
+  if (errors.text) return "text";
+  if (errors.image) return "image";
+  return null;
+}
+
+/**
  * Strip non-ASCII and control characters from a user-entered value. Applied at
  * the form boundary so model IDs, keys and base URLs never carry characters
  * that break HTTP headers or URLs.

@@ -6,9 +6,11 @@ interface SavedTalesListProps {
   sessions: SessionSummary[];
   busy: boolean;
   error: string | null;
+  currentId: string | null;
   onResume: (id: string) => void;
   onRename: (id: string, title: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onRetry: () => void;
 }
 
 function formatUpdatedAt(iso: string): string {
@@ -23,9 +25,11 @@ export default function SavedTalesList({
   sessions,
   busy,
   error,
+  currentId,
   onResume,
   onRename,
   onDelete,
+  onRetry,
 }: SavedTalesListProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
@@ -69,28 +73,45 @@ export default function SavedTalesList({
   };
 
   return (
-    <section className="panel tales-panel">
-      <h2>Saved Tales</h2>
+    <section className="panel tales-panel" aria-labelledby="available-sessions">
+      <h2 id="available-sessions">Available sessions</h2>
       {busy && sessions.length === 0 && (
-        <p className="muted">Loading your tales...</p>
+        <p className="muted" role="status">
+          Loading saved tales...
+        </p>
       )}
       {!busy && sessions.length === 0 && (
-        <p className="muted">No saved tales yet. Begin a new tale above.</p>
+        <p className="muted" role="status">
+          No saved tales yet. Begin a new tale above.
+        </p>
       )}
-      {error !== null && <p className="error">{error}</p>}
+      {error !== null && (
+        <div className="tales-error" role="alert">
+          <p className="error">{error}</p>
+          <button type="button" onClick={onRetry} disabled={busy}>
+            Retry
+          </button>
+        </div>
+      )}
       {sessions.length > 0 && (
         <ul className="tales-list">
           {sessions.map((session) => {
             const isEditing = editingId === session.id;
             const isPending = pendingId === session.id;
+            const isCurrent = currentId === session.id;
             return (
-              <li key={session.id} className="tale-row">
+              <li
+                key={session.id}
+                className="tale-card"
+                aria-current={isCurrent ? "true" : undefined}
+              >
                 <div className="tale-info">
                   <span className="tale-title">
                     {session.title || "Untitled tale"}
                   </span>
                   <span className="tale-meta muted">
                     {session.world_theme} ·{" "}
+                    {session.character_name ?? "No character yet"} ·{" "}
                     {formatUpdatedAt(session.updated_at)}
                   </span>
                 </div>
