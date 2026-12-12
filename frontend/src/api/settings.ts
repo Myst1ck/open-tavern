@@ -1,6 +1,6 @@
 const SETTINGS_KEY = "open-tavern-settings";
 
-export type Theme = "dark" | "light" | "system";
+export type Theme = "dark" | "light" | "system" | "tavern" | "arcane";
 export type TextProvider = "local" | "openai" | "openrouter";
 export type ImageProvider = "off" | "local" | "openai" | "openrouter";
 
@@ -37,7 +37,7 @@ export const DEFAULT_SETTINGS: TavernSettings = {
   image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
 };
 
-const THEMES: readonly Theme[] = ["dark", "light", "system"];
+const THEMES: readonly Theme[] = ["dark", "light", "system", "tavern", "arcane"];
 const TEXT_PROVIDERS: readonly TextProvider[] = ["local", "openai", "openrouter"];
 const IMAGE_PROVIDERS: readonly ImageProvider[] = ["off", "local", "openai", "openrouter"];
 

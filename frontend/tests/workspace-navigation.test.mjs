@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, it } from "node:test";
 import react from "@vitejs/plugin-react";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
 import { createServer } from "vite";
 
 // Drive App's real handlers with deterministic hook state and deferred API calls.
@@ -85,7 +87,15 @@ const server = await createServer({
   }, react()],
 });
 after(() => server.close());
-const { default: App } = await server.ssrLoadModule("/src/App.tsx");
+const { default: App, D20Mark } = await server.ssrLoadModule("/src/App.tsx");
+// Real landing components, loaded directly (the stubs above only intercept
+// App.tsx's own imports).
+const { default: CreateTaleCard } = await server.ssrLoadModule(
+  "/src/components/CreateTaleCard.tsx",
+);
+const { default: SavedTalesListReal } = await server.ssrLoadModule(
+  "/src/components/SavedTalesList.tsx",
+);
 
 function render() {
   cursor = 0;
@@ -470,4 +480,102 @@ it("clears the load lock when Home or New session abandons a pending resume", as
   await Promise.resolve();
   tree = render();
   current(tree, "+ New session");
+});
+
+it("frames the landing hall with a landmark, display title and decorative d20", async () => {
+  // The file's prior tests leave the app in worldgen; return Home first.
+  let tree = render();
+  button(tree, "Home").props.onClick();
+  tree = render();
+  await Promise.resolve();
+  await Promise.resolve();
+  tree = render();
+
+  const header = nodes(tree, (node) => node.type === "header")[0];
+  assert.ok(header, "missing header landmark");
+  const brandMark = nodes(
+    header,
+    (node) => node.type?.name === "D20Mark" && node.props.className === "brand-mark",
+  )[0];
+  assert.ok(brandMark, "brand must carry the decorative d20 emblem");
+  const brandSvg = D20Mark({ className: "brand-mark" });
+  assert.equal(brandSvg.type, "svg");
+  assert.equal(brandSvg.props["aria-hidden"], "true");
+
+  // Workspace navigation survives the landing rework.
+  assert.equal(
+    nodes(
+      tree,
+      (node) => node.type === "nav" && node.props["aria-label"] === "Workspace",
+    ).length,
+    1,
+  );
+
+  const hall = nodes(
+    tree,
+    (node) => node.type === "section" && node.props.className === "campaign-hall",
+  )[0];
+  assert.ok(hall, "missing campaign hall landing section");
+  assert.equal(hall.props["aria-labelledby"], "campaign-hall-heading");
+  const title = nodes(
+    hall,
+    (node) => node.type === "h2" && node.props.id === "campaign-hall-heading",
+  )[0];
+  assert.ok(title, "missing campaign hall heading");
+  assert.equal(title.props.children, "Campaign hall");
+  const eyebrow = nodes(
+    hall,
+    (node) => node.type === "p" && node.props.className === "campaign-hall-eyebrow",
+  )[0];
+  assert.ok(eyebrow, "missing hero eyebrow");
+  const heroD20 = nodes(
+    hall,
+    (node) =>
+      node.type?.name === "D20Mark" &&
+      node.props.className === "campaign-hall-d20",
+  )[0];
+  assert.ok(heroD20, "hero needs its decorative d20");
+  assert.equal(D20Mark({ className: "campaign-hall-d20" }).props["aria-hidden"], "true");
+
+  // Both tale flows stay inside the hall.
+  assert.ok(component(hall, "CreateTaleCard"), "hall must keep the create CTA");
+  assert.ok(component(hall, "SavedTalesList"), "hall must keep saved tales");
+});
+
+it("offers exactly one new-tale CTA wired to onCreate", () => {
+  let created = 0;
+  const tree = CreateTaleCard({ onCreate: () => { created += 1; } });
+  const buttons = nodes(tree, (node) => node.type === "button");
+  assert.equal(buttons.length, 1, "one clear new-tale CTA");
+  const html = renderToString(tree);
+  assert.match(html, /Create new tale/);
+  assert.match(html, /tale-eyebrow/);
+  buttons[0].props.onClick();
+  assert.equal(created, 1);
+});
+
+it("marks each saved tale with a decorative gem so saved tales read distinctly", () => {
+  const html = renderToString(
+    createElement(SavedTalesListReal, {
+      sessions: [
+        {
+          id: "a",
+          title: "Lantern",
+          world_theme: "Forest",
+          created_at: "2026-01-01T00:00:00.000Z",
+          updated_at: "2026-01-01T00:00:00.000Z",
+          character_name: null,
+        },
+      ],
+      busy: false,
+      error: null,
+      currentId: null,
+      onResume() {},
+      onRename: async () => {},
+      onDelete: async () => {},
+      onRetry() {},
+    }),
+  );
+  assert.equal((html.match(/tale-gem/g) ?? []).length, 1);
+  assert.match(html, /Lantern/);
 });

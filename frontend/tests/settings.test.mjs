@@ -138,6 +138,28 @@ describe("loadSettings", () => {
     store.set("open-tavern-settings", JSON.stringify({ version: 99, theme: "light", text: { provider: "openai", model: "m", apiKey: "k" }, image: { provider: "openai", model: "i", apiKey: "ik" } }));
     assert.deepEqual(loadSettings(), DEFAULT_V2);
   });
+
+  it("preserves named dark theme choices", () => {
+    for (const theme of ["tavern", "arcane"]) {
+      store.set("open-tavern-settings", JSON.stringify({
+        version: 2,
+        theme,
+        text: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+        image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
+      }));
+      assert.equal(loadSettings().theme, theme);
+    }
+  });
+
+  it("falls back to dark for an unrecognized named theme", () => {
+    store.set("open-tavern-settings", JSON.stringify({
+      version: 2,
+      theme: "tavernish",
+      text: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
+    }));
+    assert.equal(loadSettings().theme, "dark");
+  });
 });
 
 describe("saveSettings", () => {
@@ -151,6 +173,17 @@ describe("saveSettings", () => {
     assert.equal(saveSettings(v2), true);
     assert.deepEqual(loadSettings(), v2);
     assert.deepEqual(settingsModule.cachedSettings, v2);
+  });
+
+  it("round-trips named dark themes", () => {
+    const v2 = {
+      version: 2,
+      theme: "arcane",
+      text: { provider: "local", model: "", apiKey: "", baseUrl: "http://localhost:11434/v1" },
+      image: { provider: "off", model: "", apiKey: "", baseUrl: "" },
+    };
+    assert.equal(saveSettings(v2), true);
+    assert.deepEqual(loadSettings(), v2);
   });
 
   it("strips baseUrl for named providers before persisting", () => {

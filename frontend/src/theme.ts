@@ -1,6 +1,6 @@
 import type { Theme } from "./api/settings";
 
-export type ResolvedTheme = "dark" | "light";
+export type ResolvedTheme = "dark" | "light" | "tavern" | "arcane";
 
 /** Minimal structural view of the DOM pieces applyTheme touches. */
 export interface ThemeRoot {
@@ -12,8 +12,15 @@ export interface ThemeMeta {
 }
 
 /** Hex used for the <meta name="theme-color"> tag per resolved theme. */
+const THEME_COLORS: Record<ResolvedTheme, string> = {
+  dark: "#0f1115",
+  light: "#f5efe4",
+  tavern: "#18130f",
+  arcane: "#141223",
+};
+
 export function themeColorFor(resolved: ResolvedTheme): string {
-  return resolved === "dark" ? "#0f1115" : "#f5efe4";
+  return THEME_COLORS[resolved];
 }
 
 export function resolveTheme(theme: Theme, prefersDark: boolean): ResolvedTheme {

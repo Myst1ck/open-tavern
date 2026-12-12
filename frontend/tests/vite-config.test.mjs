@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { fileURLToPath, URL } from "node:url";
 import { loadConfigFromFile } from "vite";
@@ -64,3 +65,16 @@ for (const [name, hosts] of [
     }
   });
 }
+
+// The static PWA manifest paints the splash before any theme bootstrap runs;
+// it must match the default dark palette that index.html's theme-color meta
+// and theme.ts resolve to (#0f1115), not a one-off brown.
+const viteSource = await readFile(
+  fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
+  "utf8",
+);
+
+test("PWA manifest colors match the default dark palette", () => {
+  assert.match(viteSource, /theme_color:\s*"#0f1115"/);
+  assert.match(viteSource, /background_color:\s*"#0f1115"/);
+});

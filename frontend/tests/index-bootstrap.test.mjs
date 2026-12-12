@@ -36,14 +36,17 @@ function bootstrapTheme(raw, throws = false, prefersDark = true, missingMeta = f
   return { theme: attrs.get("data-theme"), color: meta.content };
 }
 
-it("applies stored themes before the app loads", () => {
+it("applies stored V2 themes before the app loads", () => {
   for (const [theme, prefersDark, color] of [
     ["dark", false, "#0f1115"],
     ["light", true, "#f5efe4"],
     ["system", true, "#0f1115"],
     ["system", false, "#f5efe4"],
   ]) {
-    assert.deepEqual(bootstrapTheme(JSON.stringify({ theme }), false, prefersDark), { theme, color });
+    assert.deepEqual(
+      bootstrapTheme(JSON.stringify({ version: 2, theme }), false, prefersDark),
+      { theme, color },
+    );
   }
 });
 
@@ -59,12 +62,42 @@ it("uses the dark color before the bootstrap runs", () => {
 });
 
 it("defaults system to dark when matchMedia is unavailable", () => {
-  assert.deepEqual(bootstrapTheme('{"theme":"system"}', false, null), {
+  assert.deepEqual(bootstrapTheme('{"version":2,"theme":"system"}', false, null), {
     theme: "system",
     color: "#0f1115",
   });
 });
 
 it("tolerates a missing theme-color meta tag", () => {
-  assert.equal(bootstrapTheme('{"theme":"light"}', false, true, true).theme, "light");
+  assert.equal(bootstrapTheme('{"version":2,"theme":"light"}', false, true, true).theme, "light");
+});
+
+it("applies named dark variants before the app loads", () => {
+  for (const [theme, color] of [
+    ["tavern", "#18130f"],
+    ["arcane", "#141223"],
+  ]) {
+    assert.deepEqual(
+      bootstrapTheme(JSON.stringify({ version: 2, theme }), false, true),
+      { theme, color },
+    );
+  }
+});
+
+it("treats a legacy flat payload (no theme) as dark", () => {
+  const raw = JSON.stringify({ apiKey: "sk-flat", baseUrl: "http://localhost:11434/v1", model: "llama3" });
+  assert.deepEqual(bootstrapTheme(raw), { theme: "dark", color: "#0f1115" });
+});
+
+it("falls back to dark for non-V2 payloads, matching loadSettings", () => {
+  // loadSettings keeps a theme only from version-2 payloads; legacy flat and
+  // unknown versions resolve to dark. Trusting them in the bootstrap would
+  // flash a palette the app replaces on load.
+  for (const raw of [
+    '{"version":1,"theme":"light"}',
+    '{"version":99,"theme":"tavern"}',
+    '{"theme":"light"}',
+  ]) {
+    assert.deepEqual(bootstrapTheme(raw), { theme: "dark", color: "#0f1115" }, raw);
+  }
 });

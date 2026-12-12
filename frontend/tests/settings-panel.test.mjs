@@ -210,6 +210,39 @@ describe("SettingsPanel SSR render", () => {
   });
 });
 
+describe("SettingsPanel theme palette options", () => {
+  it("offers dark, light, system, Candlelit Tavern and Arcane Atlas in the native select", () => {
+    const html = render(settings());
+    assert.match(html, /id="settings-theme"/);
+    assert.match(html, /<option value="dark"[^>]*>Dark<\/option>/);
+    assert.match(html, /<option value="light"[^>]*>Light<\/option>/);
+    assert.match(html, /<option value="system"[^>]*>System<\/option>/);
+    assert.match(html, /<option value="tavern"[^>]*>Candlelit Tavern<\/option>/);
+    assert.match(html, /<option value="arcane"[^>]*>Arcane Atlas<\/option>/);
+  });
+
+  it("describes the selected palette with context tied to the select", () => {
+    assert.match(render(settings()), /Default ink-dark palette/);
+    assert.match(render(settings({ theme: "light" })), /Warm parchment palette/);
+    assert.match(render(settings({ theme: "system" })), /OS color-scheme/);
+    assert.match(render(settings({ theme: "tavern" })), /warm gold and umber/);
+    assert.match(render(settings({ theme: "arcane" })), /violet and ink/);
+    const html = render(settings({ theme: "tavern" }));
+    assert.match(html, /id="settings-theme-context"/);
+    assert.match(html, /aria-describedby="settings-theme-context"/);
+  });
+
+  it("keeps the theme select inside the single saving form", () => {
+    const html = render(settings());
+    const form = html.indexOf("<form");
+    const select = html.indexOf('id="settings-theme"');
+    const submit = html.indexOf("Save settings");
+    assert.ok(form !== -1, "missing form");
+    assert.ok(select > form, "theme select must sit inside the form");
+    assert.ok(submit > select, "save action must follow the theme select");
+  });
+});
+
 describe("validateSettings", () => {
   it("accepts local defaults with a model", () => {
     assert.deepEqual(validateSettings(settings({

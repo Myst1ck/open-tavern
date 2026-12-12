@@ -149,7 +149,7 @@ export default function Chat({
 /** A narration bubble: the player's action or the GM's reply. */
 type MessageEntry = Extract<TranscriptEntry, { kind: "message" }>;
 
-function MessageBubble({ entry }: { entry: MessageEntry }) {
+export function MessageBubble({ entry }: { entry: MessageEntry }) {
   const isPlayer = entry.role === "user";
   // Player continue turns (and any empty player body) collapse to a muted
   // placeholder; GM narration never uses it.
