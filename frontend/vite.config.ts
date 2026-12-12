@@ -1,5 +1,5 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type ProxyOptions } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
 // Vite loads this config in Node, where `process` is a global. Declared here so
@@ -14,26 +14,23 @@ const base = process.env.VITE_BASE ?? "/tavern/";
 const proxyTarget =
   process.env.OPEN_TAVERN_PROXY_TARGET ?? "http://127.0.0.1:8000";
 
-const backendProxy = {
+// Subpath deployments send API calls with their base prefix. Derive those
+// entries from VITE_BASE so preview and dev strip the same prefix the app uses.
+const subBase = base.replace(/\/+$/, "");
+const stripBase = (path: string) => path.slice(subBase.length);
+const backendProxy: Record<string, string | ProxyOptions> = {
   "/sessions": proxyTarget,
   "/world": proxyTarget,
   "/images": proxyTarget,
-  // Subpath variants: tailscale serve forwards /tavern/* to vite, which must
-  // strip the prefix before proxying to the backend. Hardcoded /tavern matches
-  // the default VITE_BASE; root serving uses the entries above.
-  "/tavern/sessions": {
-    target: proxyTarget,
-    rewrite: (path: string) => path.replace(/^\/tavern/, ""),
-  },
-  "/tavern/world": {
-    target: proxyTarget,
-    rewrite: (path: string) => path.replace(/^\/tavern/, ""),
-  },
-  "/tavern/images": {
-    target: proxyTarget,
-    rewrite: (path: string) => path.replace(/^\/tavern/, ""),
-  },
 };
+if (subBase) {
+  for (const route of ["sessions", "world", "images"]) {
+    backendProxy[`${subBase}/${route}`] = {
+      target: proxyTarget,
+      rewrite: stripBase,
+    };
+  }
+}
 
 export default defineConfig({
   base,
