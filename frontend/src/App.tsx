@@ -137,6 +137,28 @@ function InventoryPanel({ items, onItemClick }: InventoryPanelProps) {
   );
 }
 
+/** Small inline d20 geometry (hexagon face + inner triangle), decorative only. */
+export function D20Mark({ className }: { className: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <polygon
+        points="12,1.8 20.9,7 20.9,17 12,22.2 3.1,17 3.1,7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M12 7.2 7.4 16.4 16.6 16.4 Z M12 7.2 3.1 7 M12 7.2 20.9 7 M7.4 16.4 3.1 17 M16.6 16.4 20.9 17 M7.4 16.4 12 22.2 M16.6 16.4 12 22.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export default function App() {
   const [phase, setPhase] = useState<Phase>("home");
   const [session, setSession] = useState<Session | null>(null);
@@ -566,7 +588,7 @@ export default function App() {
     <div className="app">
       <header className="app-header">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
+          <D20Mark className="brand-mark" />
           <h1>Open Tavern</h1>
         </div>
         {session !== null && (
@@ -651,21 +673,39 @@ export default function App() {
             aria-labelledby="workspace-nav-home"
           >
           {phase === "home" && (
-          <>
-            {error !== null && <p className="error">{error}</p>}
-            <CreateTaleCard onCreate={() => setPhase("worldgen")} />
-            <SavedTalesList
-              sessions={sessions}
-              busy={sessionsBusy}
-              error={sessionsError}
-              currentId={currentSessionId}
-              onResume={handleResume}
-              onRename={handleRename}
-              onDelete={handleDelete}
-              onRetry={() => void refreshSessions()}
-            />
-          </>
-        )}
+            <section
+              className="campaign-hall"
+              aria-labelledby="campaign-hall-heading"
+            >
+              {error !== null && <p className="error">{error}</p>}
+              <div className="campaign-hall-hero">
+                <div className="campaign-hall-copy">
+                  <p className="campaign-hall-eyebrow">Choose your next adventure</p>
+                  <h2
+                    id="campaign-hall-heading"
+                    className="campaign-hall-title"
+                  >
+                    Campaign hall
+                  </h2>
+                  <p className="campaign-hall-sub">
+                    Resume a saved tale, or roll a new world into being.
+                  </p>
+                </div>
+                <D20Mark className="campaign-hall-d20" />
+              </div>
+              <CreateTaleCard onCreate={() => setPhase("worldgen")} />
+              <SavedTalesList
+                sessions={sessions}
+                busy={sessionsBusy}
+                error={sessionsError}
+                currentId={currentSessionId}
+                onResume={handleResume}
+                onRename={handleRename}
+                onDelete={handleDelete}
+                onRetry={() => void refreshSessions()}
+              />
+            </section>
+          )}
         {phase === "worldgen" && (
           <>
             {error !== null && <p className="error">{error}</p>}
@@ -748,7 +788,7 @@ export default function App() {
                   id="play-panel-inventory"
                   aria-labelledby="play-tab-inventory"
                 >
-                  <section className="panel">
+                  <section className="panel inventory-panel">
                     <h2>Inventory</h2>
                     <FilterBar
                       currentFilter={filter}

@@ -10,19 +10,28 @@
     <meta name="theme-color" content="#0f1115" />
     <script>
       // Apply the persisted theme before first paint to avoid a palette flash.
+      // Mirrors src/api/settings.ts loadSettings: only V2 payloads carry a
+      // theme the app keeps; unknown/corrupt/legacy values fall back to the
+      // dark default; the meta tag tracks the resolved palette.
       (function () {
+        var colors = { dark: "#0f1115", light: "#f5efe4", tavern: "#18130f", arcane: "#141223" };
+        var themes = ["dark", "light", "system", "tavern", "arcane"];
         var theme = "dark";
         try {
           var raw = localStorage.getItem("open-tavern-settings");
-          theme = raw ? JSON.parse(raw).theme : "dark";
-          if (theme !== "dark" && theme !== "light" && theme !== "system") theme = "dark";
+          var parsed = raw ? JSON.parse(raw) : null;
+          if (parsed !== null && typeof parsed === "object" && parsed.version === 2
+              && themes.indexOf(parsed.theme) !== -1) {
+            theme = parsed.theme;
+          }
         } catch (e) {
           theme = "dark";
         }
         document.documentElement.setAttribute("data-theme", theme);
         var prefersDark = typeof window.matchMedia !== "function" || window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var resolved = theme === "system" ? (prefersDark ? "dark" : "light") : theme;
         var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.content = theme === "light" || (theme === "system" && !prefersDark) ? "#f5efe4" : "#0f1115";
+        if (meta) meta.content = colors[resolved];
       })();
     </script>
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />

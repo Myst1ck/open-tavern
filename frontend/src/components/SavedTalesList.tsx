@@ -108,6 +108,7 @@ export default function SavedTalesList({
                 className="tale-card"
                 aria-current={isCurrent ? "true" : undefined}
               >
+                <span className="tale-gem" aria-hidden="true" />
                 <div className="tale-info">
                   <span className="tale-title">
                     {session.title || UNTITLED_TALE_LABEL}

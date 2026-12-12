@@ -27,6 +27,26 @@ interface SettingsPanelProps {
   initialCategory?: SettingsCategoryId;
 }
 
+const THEME_OPTIONS: ReadonlyArray<{ value: Theme; label: string; context: string }> = [
+  { value: "dark", label: "Dark", context: "Default ink-dark palette." },
+  { value: "light", label: "Light", context: "Warm parchment palette." },
+  {
+    value: "system",
+    label: "System",
+    context: "System follows your OS color-scheme preference.",
+  },
+  {
+    value: "tavern",
+    label: "Candlelit Tavern",
+    context: "Candlelit Tavern — a warm gold and umber night palette.",
+  },
+  {
+    value: "arcane",
+    label: "Arcane Atlas",
+    context: "Arcane Atlas — a violet and ink night palette.",
+  },
+];
+
 const TEXT_PROVIDER_OPTIONS: ReadonlyArray<{ value: TextProvider; label: string }> = [
   { value: "local", label: "Local (OpenAI-compatible)" },
   { value: "openai", label: "OpenAI" },
@@ -197,14 +217,15 @@ export default function SettingsPanel({
           <select
             id="settings-theme"
             value={draft.theme}
+            aria-describedby="settings-theme-context"
             onChange={(event) => updateTheme(event.target.value as Theme)}
           >
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-            <option value="system">System</option>
+            {THEME_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
           </select>
-          <p className="settings-help">
-            System follows your OS color-scheme preference.
+          <p className="settings-help" id="settings-theme-context">
+            {THEME_OPTIONS.find((opt) => opt.value === draft.theme)?.context}
           </p>
         </section>
         )}
