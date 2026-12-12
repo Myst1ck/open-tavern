@@ -64,6 +64,7 @@ class PreparedAction:
     storage: Storage
     client: ChatClient
     kind: str = "act"
+    owner_id: str = ""
 
 
 def persist_turn(
@@ -105,6 +106,7 @@ async def prepare_action(
     request: Request,
     limiter: RateLimiter,
     kind: str = "act",
+    prevalidated: bool = False,
 ) -> PreparedAction:
     """Validate a turn request and reserve an executor slot for it.
 
@@ -113,11 +115,10 @@ async def prepare_action(
     violations (429), and executor saturation (503) all surface as plain HTTP
     status codes instead of a stream that starts and then dies.
     """
-    await asyncio.to_thread(guards.ensure_session, storage, session_id)
-    # The limiter records every hit, so it runs before the character check:
-    # requests rejected with 409 must still consume the window, or a flood
-    # of them is unthrottled.
-    guards.enforce_rate_limit(request, limiter, "action")
+    account = request.state.account if prevalidated else await asyncio.to_thread(guards.require_account, request, storage)
+    if not prevalidated:
+        guards.enforce_rate_limit(request, limiter, "action")
+    await asyncio.to_thread(guards.ensure_owned_session, storage, session_id, account["id"])
     await asyncio.to_thread(guards.require_character, storage, session_id)
     if not runtime._LLM_EXECUTOR_SLOTS.acquire(blocking=False):
         raise HTTPException(status_code=503, detail="server busy, try again shortly")
@@ -127,6 +128,7 @@ async def prepare_action(
         storage=storage,
         client=client,
         kind=kind,
+        owner_id=account["id"],
     )
 
 
@@ -143,7 +145,7 @@ def _run_locked(
     with runtime.session_lock_ctx(prepared.session_id):
         # Re-check under the lock: a delete queued ahead of this action would
         # otherwise surface as 409 (missing character) instead of 404.
-        guards.ensure_session(prepared.storage, prepared.session_id)
+        guards.ensure_owned_session(prepared.storage, prepared.session_id, prepared.owner_id)
         character = guards.require_character(prepared.storage, prepared.session_id)
         state = runtime.current_state(prepared.storage, prepared.session_id, character)
         history = prepared.storage.load_messages(prepared.session_id)

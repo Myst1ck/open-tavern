@@ -74,7 +74,7 @@ spec:
               type: RuntimeDefault
           readinessProbe:
             httpGet:
-              path: /sessions
+              path: /health
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 30
@@ -82,7 +82,7 @@ spec:
             failureThreshold: 3
           livenessProbe:
             httpGet:
-              path: /sessions
+              path: /health
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 30

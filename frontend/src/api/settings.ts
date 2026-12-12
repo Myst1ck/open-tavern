@@ -49,7 +49,7 @@ function str(value: unknown): string {
  * Trim and strip characters that make a value invalid for an HTTP header
  * (CR, LF, NUL and other C0 controls). Returns "" when nothing usable remains.
  */
-function sanitizeHeaderValue(value: string): string {
+export function sanitizeHeaderValue(value: string): string {
   return value.replace(/\p{Cc}/gu, "").trim();
 }
 
@@ -117,7 +117,7 @@ function migrateLegacyTextProvider(
  * Normalize a V2-shaped object: sanitize header-invalid characters, drop
  * branch-specific credentials (non-local providers keep no base URL).
  */
-function normalizeV2(obj: Record<string, unknown>): TavernSettings {
+export function normalizeV2(obj: Record<string, unknown>): TavernSettings {
   const text = (obj.text ?? {}) as Record<string, unknown>;
   const image = (obj.image ?? {}) as Record<string, unknown>;
   const rawProvider = str(text.provider);
@@ -211,6 +211,16 @@ export function saveSettings(settings: TavernSettings): boolean {
  * Avoids re-reading and re-parsing localStorage on every API request.
  */
 export let cachedSettings: TavernSettings = loadSettings();
+
+/**
+ * Replace the in-memory effective settings used for request headers (LLM
+ * provider/key/model/base URL). Used after a server-side settings restore and
+ * to wipe the previous account's material on sign-out. Does not touch
+ * localStorage — the server copy and the per-account key store own persistence.
+ */
+export function applyEffectiveSettings(settings: TavernSettings): void {
+  cachedSettings = normalizeV2(settings as unknown as Record<string, unknown>);
+}
 
 /**
  * Text-generation scoped headers. Sends X-Provider always; X-Base-Url only

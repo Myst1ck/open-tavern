@@ -114,6 +114,8 @@ function toMessage(err: unknown): string {
 
 interface CharacterCreationViewProps {
   sessionId: string;
+  /** Signed-in account id; scopes the wizard draft so accounts never share one. */
+  accountId?: string | null;
   onCharacterCreated: (character: CharacterSheet) => void;
   /** Return to world generation; accepting a world starts a fresh session. */
   onBack: () => void;
@@ -123,6 +125,7 @@ interface CharacterCreationViewProps {
 
 export default function CharacterCreationView({
   sessionId,
+  accountId,
   onCharacterCreated,
   onBack,
   onBusyChange,
@@ -137,7 +140,7 @@ export default function CharacterCreationView({
     motivation: "",
   });
   const [draft, setDraft] = useState<Record<string, string>>(() =>
-    loadCharDraft(),
+    loadCharDraft(accountId),
   );
   const [stepIndex, setStepIndex] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -171,13 +174,13 @@ export default function CharacterCreationView({
         return;
       }
       try {
-        saveCharDraft(draft);
+        saveCharDraft(draft, accountId);
       } catch {
         // Draft is convenience data; ignore private-mode/storage failures.
       }
     }, 300);
     return () => clearTimeout(timer);
-  }, [draft]);
+  }, [draft, accountId]);
 
   const step = STEPS[stepIndex];
   const isLastStep = stepIndex === STEPS.length - 1;
@@ -200,7 +203,7 @@ export default function CharacterCreationView({
     setValues(next);
     // Filled values supersede the draft; drop it so the button disappears.
     setDraft({});
-    clearCharDraft();
+    clearCharDraft(accountId);
     // Restored prose invalidates any pending refine preview.
     if (refinedProse !== null) {
       setRefinedProse(null);
@@ -297,7 +300,7 @@ export default function CharacterCreationView({
     setValues(next);
     setDraft(next);
     try {
-      saveCharDraft(next);
+      saveCharDraft(next, accountId);
     } catch {
       // Draft is convenience data; ignore private-mode/storage failures.
     }
@@ -340,7 +343,7 @@ export default function CharacterCreationView({
       onCharacterCreated(response.character);
       // A forged character supersedes any saved draft.
       setDraft({});
-      clearCharDraft();
+      clearCharDraft(accountId);
     } catch (err) {
       setError(toMessage(err));
     } finally {
@@ -356,7 +359,7 @@ export default function CharacterCreationView({
       onCharacterCreated(response.character);
       // A forged character supersedes any saved draft.
       setDraft({});
-      clearCharDraft();
+      clearCharDraft(accountId);
     } catch (err) {
       setError(toMessage(err));
     } finally {

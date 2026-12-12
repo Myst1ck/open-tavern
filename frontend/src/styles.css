@@ -231,6 +231,74 @@ body {
   font-size: 0.85rem;
 }
 
+/* Account control in the app header: username plus an inline sign-out
+   button — no modal, no separate page. Pushed to the header's right edge. */
+.account-control {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.account-name {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-signout {
+  padding: 0.3rem 0.7rem;
+  font-size: 0.85rem;
+}
+
+/* Sign-in / session-check screen: a centered panel carrying the active
+   theme (the gate renders before, or instead of, the app shell). */
+.auth-screen {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 1.5rem;
+}
+
+.auth-panel {
+  width: 100%;
+  max-width: 24rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.auth-panel h2 {
+  margin: 0;
+}
+
+.auth-panel .muted {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.auth-panel .settings-help {
+  margin: 0.25rem 0 0;
+}
+
+.auth-switch {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.auth-switch:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
 .workspace {
   flex: 1;
   display: flex;

@@ -18,7 +18,7 @@ services:
       # OPEN_TAVERN_BIND_IP to a LAN/tailnet IP to expose the API directly.
       - OPEN_TAVERN_BIND_HOST=0.0.0.0
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/sessions', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       start_period: 10s

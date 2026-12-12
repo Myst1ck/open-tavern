@@ -77,8 +77,6 @@ def create_item(
     storage: Storage = Depends(get_storage),
 ) -> ItemActionResponse:
     """Create a new item for a character and persist it."""
-    guards.enforce_rate_limit(request, guards.item_limiter, "item")
-
     with _character_write_scope(storage, session_id, character_id):
         try:
             item_type = BaseType(body.type) if body.type else BaseType.loot
@@ -117,7 +115,6 @@ def list_items(
     storage: Storage = Depends(get_storage),
 ) -> ItemListResponse:
     """Return all items for a character."""
-    guards.enforce_rate_limit(request, guards.read_limiter, "read")
     guards.ensure_session(storage, session_id)
     guards.require_character_id(storage, session_id, character_id)
 
@@ -137,7 +134,6 @@ def get_item(
     storage: Storage = Depends(get_storage),
 ) -> ItemResponse:
     """Return a single item by id."""
-    guards.enforce_rate_limit(request, guards.read_limiter, "read")
     guards.ensure_session(storage, session_id)
     guards.require_character_id(storage, session_id, character_id)
 
@@ -159,8 +155,6 @@ def delete_item(
     storage: Storage = Depends(get_storage),
 ) -> ItemActionResponse:
     """Delete an item by id."""
-    guards.enforce_rate_limit(request, guards.item_limiter, "item")
-
     with _character_write_scope(storage, session_id, character_id):
         deleted = storage.delete_item(session_id, character_id, item_id)
 
@@ -182,7 +176,6 @@ def equip_item(
     storage: Storage = Depends(get_storage),
 ) -> ItemActionResponse:
     """Set item equipped=true."""
-    guards.enforce_rate_limit(request, guards.item_limiter, "item")
     return _set_equipped_flag(storage, session_id, character_id, item_id, equipped=True)
 
 
@@ -198,7 +191,6 @@ def unequip_item(
     storage: Storage = Depends(get_storage),
 ) -> ItemActionResponse:
     """Set item equipped=false."""
-    guards.enforce_rate_limit(request, guards.item_limiter, "item")
     return _set_equipped_flag(
         storage, session_id, character_id, item_id, equipped=False
     )
@@ -216,8 +208,6 @@ def use_item(
     storage: Storage = Depends(get_storage),
 ) -> ItemActionResponse:
     """Use a consumable item — decrement quantity or delete when depleted."""
-    guards.enforce_rate_limit(request, guards.item_limiter, "item")
-
     with _character_write_scope(storage, session_id, character_id):
         item = storage.load_item(session_id, character_id, item_id)
         if item is None:

@@ -26,6 +26,13 @@ from open_tavern.story.style import (
 )
 
 
+class UserResponse(BaseModel):
+    """Account summary returned by register/login/me."""
+
+    id: str
+    username: str
+
+
 class WorldGenerateRequest(BaseModel):
     """Request body for stateless world generation from a description.
 

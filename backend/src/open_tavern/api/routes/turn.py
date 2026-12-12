@@ -52,6 +52,7 @@ async def send_action(
         request=request,
         limiter=guards.action_limiter,
         kind=body.kind,
+        prevalidated=True,
     )
     return StreamingResponse(
         turn_stream.stream_action(prepared),

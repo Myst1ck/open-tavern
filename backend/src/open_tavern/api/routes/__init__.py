@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from open_tavern.api.routes import character, images, items, sessions, turn, world
+from open_tavern.api.routes import auth, character, images, items, sessions, turn, world
 
 ROUTERS: tuple[APIRouter, ...] = (
+    auth.router,
     sessions.router,
     images.router,
     character.router,

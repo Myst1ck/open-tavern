@@ -22,9 +22,11 @@ const backendProxy: Record<string, string | ProxyOptions> = {
   "/sessions": proxyTarget,
   "/world": proxyTarget,
   "/images": proxyTarget,
+  "/auth": proxyTarget,
+  "/settings": proxyTarget,
 };
 if (subBase) {
-  for (const route of ["sessions", "world", "images"]) {
+  for (const route of ["sessions", "world", "images", "auth", "settings"]) {
     backendProxy[`${subBase}/${route}`] = {
       target: proxyTarget,
       rewrite: stripBase,
@@ -70,23 +72,6 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: "index.html",
-        runtimeCaching: [
-          {
-            urlPattern: /^\/(sessions|world)\b/,
-            method: "GET",
-            handler: "NetworkFirst",
-            options: {
-              cacheName: "api-cache",
-              expiration: {
-                maxAgeSeconds: 300,
-                maxEntries: 60,
-              },
-              cacheableResponse: {
-                statuses: [200],
-              },
-            },
-          },
-        ],
       },
       devOptions: {
         enabled: true,

@@ -51,10 +51,10 @@ def create_session(
     storage: Storage = Depends(get_storage),
 ) -> CreateSessionResponse:
     """Create a new game session and persist it."""
-    guards.enforce_rate_limit(request, guards.create_limiter, "create")
     style = body.dm_style.to_style() if body.dm_style is not None else None
     session_id = storage.create_session(
-        body.world_theme, body.title, premise=body.premise, dm_style=style
+        body.world_theme, body.title, premise=body.premise, dm_style=style,
+        owner_id=request.state.account["id"],
     )
     return CreateSessionResponse(
         session_id=session_id,
@@ -74,7 +74,6 @@ def get_state(
     storage: Storage = Depends(get_storage),
 ) -> StateResponse:
     """Return the current game state for the session."""
-    guards.enforce_rate_limit(request, guards.read_limiter, "read")
     guards.ensure_session(storage, session_id)
     character = guards.require_character(storage, session_id)
     state = current_state(storage, session_id, character)
@@ -87,8 +86,7 @@ def list_sessions(
     storage: Storage = Depends(get_storage),
 ) -> list[SessionSummary]:
     """Return all saved sessions, newest activity first."""
-    guards.enforce_rate_limit(request, guards.read_limiter, "read")
-    return [SessionSummary(**row) for row in storage.list_sessions()]
+    return [SessionSummary(**row) for row in storage.list_sessions(owner_id=request.state.account["id"])]
 
 
 @router.get("/sessions/{session_id}", response_model=SessionDetail)
@@ -98,7 +96,6 @@ def get_session(
     storage: Storage = Depends(get_storage),
 ) -> SessionDetail:
     """Return a full resume bundle for ``session_id`` (404 if unknown)."""
-    guards.enforce_rate_limit(request, guards.read_limiter, "read")
     meta = _session_summary(storage, session_id)
     style = storage.session_dm_style(session_id)
     character = storage.load_character(session_id)
@@ -127,7 +124,6 @@ def get_messages(
     storage: Storage = Depends(get_storage),
 ) -> list[dict]:
     """Return the ordered ``[{role, content}]`` transcript for a session."""
-    guards.enforce_rate_limit(request, guards.read_limiter, "read")
     guards.ensure_session(storage, session_id)
     return storage.load_messages(session_id)
 
@@ -140,7 +136,6 @@ def rename_session(
     storage: Storage = Depends(get_storage),
 ) -> SessionSummary:
     """Rename ``session_id`` and return its updated summary."""
-    guards.enforce_rate_limit(request, guards.delete_limiter, "rename")
     if not storage.rename_session(session_id, body.title):
         raise HTTPException(status_code=404, detail="session not found")
     return _session_summary(storage, session_id)
@@ -158,7 +153,6 @@ def update_session_style(
     Unknown ``tone``/``verbosity`` keys are rejected with 422 by the schema;
     unknown sessions return 404.
     """
-    guards.enforce_rate_limit(request, guards.delete_limiter, "style")
     style = body.to_style()
     if not storage.update_dm_style(session_id, style):
         raise HTTPException(status_code=404, detail="session not found")
@@ -172,7 +166,6 @@ def delete_session(
     storage: Storage = Depends(get_storage),
 ) -> None:
     """Delete ``session_id`` and drop any cached live state (404 if unknown)."""
-    guards.enforce_rate_limit(request, guards.delete_limiter, "delete")
     with session_lock_ctx(session_id):
         if not storage.delete_session(session_id):
             raise HTTPException(status_code=404, detail="session not found")

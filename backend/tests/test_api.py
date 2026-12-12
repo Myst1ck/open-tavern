@@ -29,6 +29,7 @@ from open_tavern.storage import Storage
 from open_tavern.story import OpenAIClient
 from open_tavern.story.client import LLMClientError
 from open_tavern.story.style import TONES, VERBOSITIES
+from tests.conftest import OwnedStorage, authenticated_client
 
 
 class FakeClient:
@@ -73,7 +74,7 @@ def _make_client(storage: Storage, fake: FakeClient) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_client] = lambda: fake
-    return TestClient(app)
+    return authenticated_client(app, storage)
 
 
 def _parse_sse(body: str) -> list[tuple[str, dict]]:
@@ -95,7 +96,7 @@ def _parse_sse(body: str) -> list[tuple[str, dict]]:
 
 @pytest.fixture
 def storage() -> Storage:
-    store = Storage(":memory:")
+    store = OwnedStorage(":memory:")
     store.init()
     yield store
     store.close()
@@ -591,7 +592,7 @@ def test_llm_failure_detail_is_sanitized(storage):
     app = create_app()
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_client] = lambda: _FailingClient()
-    client = TestClient(app)
+    client = authenticated_client(app, storage)
 
     resp = client.post("/world/generate", json={"description": "spooky"})
 

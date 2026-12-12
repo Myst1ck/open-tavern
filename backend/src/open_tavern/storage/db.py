@@ -8,12 +8,14 @@ never interpolated into query strings.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from open_tavern.character import CharacterSheet, normalize
@@ -34,10 +36,13 @@ from open_tavern.story.style import DmStyle, normalize_dm_style
 #:   * 5 — adds the ``messages.rolls_json`` column (resolved check rolls
 #:     persisted with the assistant narration) and the ``dm_style_json``
 #:     session column (DM narration style).
+#:   * 7 — adds nullable session ownership; legacy sessions remain unowned.
+#:   * 6 — adds the account tables (``accounts``, ``account_tokens``,
+#:     ``account_settings``) for site accounts and synced preferences.
 #:
 #: Older databases are migrated forward step by step (see ``_MIGRATIONS``);
 #: databases from a newer build are refused, never dropped.
-SCHEMA_VERSION: int = 5
+SCHEMA_VERSION: int = 7
 
 
 class SchemaTooNewError(RuntimeError):
@@ -87,6 +92,32 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS idx_items_session ON items(session_id, character_id);
 """
 
+#: DDL for the account tables (schema v6). Password hashes are salted
+#: PBKDF2-HMAC-SHA256 digests; tokens are stored as SHA-256 hashes so the
+#: database never holds a usable bearer credential.
+_ACCOUNTS_SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS account_tokens (
+    token_hash TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens(account_id);
+
+CREATE TABLE IF NOT EXISTS account_settings (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+    settings_json TEXT NOT NULL
+);
+"""
+
 #: DDL for all data tables. ``IF NOT EXISTS`` keeps ``init`` idempotent.
 _SCHEMA: str = f"""
 CREATE TABLE IF NOT EXISTS sessions (
@@ -97,7 +128,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     title TEXT,
     updated_at TEXT,
     state_json TEXT,
-    dm_style_json TEXT
+    dm_style_json TEXT,
+    owner_id TEXT REFERENCES accounts(id)
 );
 
 CREATE TABLE IF NOT EXISTS characters (
@@ -118,6 +150,9 @@ CREATE TABLE IF NOT EXISTS messages (
 
 {_ITEMS_SCHEMA}
 
+{_ACCOUNTS_SCHEMA}
+
+CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(owner_id);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
 """
 
@@ -167,6 +202,13 @@ def _add_dm_style_column(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sessions ADD COLUMN dm_style_json TEXT")
 
 
+def _add_session_owner(conn: sqlite3.Connection) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    if "owner_id" not in existing:
+        conn.execute("ALTER TABLE sessions ADD COLUMN owner_id TEXT REFERENCES accounts(id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(owner_id)")
+
+
 #: Ordered schema migrations. Each entry is ``(version, step)``: ``version``
 #: is the schema version the step produces, ``step`` is either SQL (run via
 #: ``executescript``) or a callable taking the connection. Steps run in list
@@ -178,12 +220,28 @@ _MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (4, _add_session_columns),  # 3 -> 4: session metadata columns
     (5, _add_message_rolls_column),  # 4 -> 5: persisted check rolls column
     (5, _add_dm_style_column),  # 4 -> 5: DM narration style column
+    (6, _ACCOUNTS_SCHEMA),  # 5 -> 6: accounts, tokens, synced settings
+    (7, _add_session_owner),
 ]
 
 
 def _now_iso() -> str:
     """Return the current UTC timestamp as an ISO-8601 string."""
     return datetime.now(UTC).isoformat()
+
+
+def _iso(moment: datetime) -> str:
+    """Return a :class:`datetime` as an ISO-8601 string."""
+    return moment.isoformat()
+
+
+def _token_hash(token: str) -> str:
+    """Return the SHA-256 hex digest used to store a bearer token."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+#: PBKDF2 iteration count for account password hashing (stdlib-only KDF).
+_PASSWORD_ITERATIONS: int = 200_000
 
 
 def _json_default(obj: object) -> object:
@@ -351,6 +409,138 @@ class Storage:
                 (json.dumps(item.to_dict()), session_id, character_id, item.id),
             )
 
+    # ── Accounts ─────────────────────────────────────────────────────────────
+
+    def create_account(self, username: str, password: str) -> dict:
+        """Create an account with a salted PBKDF2 password hash.
+
+        Raises:
+            ValueError: If ``username`` is already taken.
+        """
+        salt = secrets.token_bytes(16)
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), salt, _PASSWORD_ITERATIONS
+        )
+        password_hash = (
+            f"pbkdf2_sha256${_PASSWORD_ITERATIONS}"
+            f"${salt.hex()}${digest.hex()}"
+        )
+        account_id = uuid4().hex
+        try:
+            with self._lock, self._conn:
+                self._conn.execute(
+                    "INSERT INTO accounts (id, username, password_hash, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (account_id, username, password_hash, _now_iso()),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("username already exists") from exc
+        return {
+            "id": account_id,
+            "username": username,
+            "created_at": _now_iso(),
+        }
+
+    def authenticate_account(self, username: str, password: str) -> dict | None:
+        """Return the account row on a successful login, else ``None``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, username, password_hash, created_at FROM accounts "
+                "WHERE username = ?",
+                (username,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            scheme, iterations, salt_hex, digest_hex = row["password_hash"].split("$")
+            if scheme != "pbkdf2_sha256":
+                return None
+            digest = hashlib.pbkdf2_hmac(
+                "sha256",
+                password.encode("utf-8"),
+                bytes.fromhex(salt_hex),
+                int(iterations),
+            )
+        except (ValueError, AttributeError):
+            return None
+        if not secrets.compare_digest(digest.hex(), digest_hex):
+            return None
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "created_at": row["created_at"],
+        }
+
+    def create_account_token(self, account_id: str, ttl_seconds: int) -> str:
+        """Issue a bearer token for ``account_id``; return the plaintext token.
+
+        Only the SHA-256 hash of the token is persisted, so a database leak
+        never yields a usable credential.
+        """
+        token = secrets.token_urlsafe(32)
+        created = datetime.now(UTC)
+        expires = created + timedelta(seconds=ttl_seconds)
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO account_tokens (token_hash, account_id, created_at, "
+                "expires_at) VALUES (?, ?, ?, ?)",
+                (_token_hash(token), account_id, _iso(created), _iso(expires)),
+            )
+        return token
+
+    def resolve_account_token(self, token: str) -> dict | None:
+        """Return ``{id, username}`` for a valid, unexpired token, else ``None``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT a.id, a.username, t.expires_at FROM account_tokens AS t "
+                "JOIN accounts AS a ON a.id = t.account_id "
+                "WHERE t.token_hash = ?",
+                (_token_hash(token),),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            expires = datetime.fromisoformat(row["expires_at"])
+        except ValueError:
+            return None
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        if expires <= datetime.now(UTC):
+            return None
+        return {"id": row["id"], "username": row["username"]}
+
+    def revoke_account_token(self, token: str) -> bool:
+        """Delete the token row; return ``True`` if a row was removed."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM account_tokens WHERE token_hash = ?", (_token_hash(token),)
+            )
+        return cur.rowcount > 0
+
+    # ── Account settings ──────────────────────────────────────────────────────
+
+    def get_account_settings(self, account_id: str) -> dict | None:
+        """Return the synced settings dict for ``account_id``, or ``None``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT settings_json FROM account_settings WHERE account_id = ?",
+                (account_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["settings_json"])
+
+    def save_account_settings(self, account_id: str, settings: dict) -> None:
+        """Replace the synced settings for ``account_id``."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO account_settings (account_id, settings_json) "
+                "VALUES (?, ?) "
+                "ON CONFLICT(account_id) DO UPDATE SET "
+                "settings_json = excluded.settings_json",
+                (account_id, json.dumps(settings)),
+            )
+
     def close(self) -> None:
         """Close the underlying connection. Safe to call more than once."""
         with self._lock:
@@ -368,6 +558,8 @@ class Storage:
         title: str | None = None,
         premise: str | None = None,
         dm_style: DmStyle | dict | None = None,
+        *,
+        owner_id: str | None = None,
     ) -> str:
         """Persist a new session and return its unique id.
 
@@ -389,8 +581,8 @@ class Storage:
             self._conn.execute(
                 "INSERT INTO sessions "
                 "(id, created_at, world_theme, premise, title, updated_at, "
-                "dm_style_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "dm_style_json, owner_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     now,
@@ -399,6 +591,7 @@ class Storage:
                     title or world_theme,
                     now,
                     style_json,
+                    owner_id,
                 ),
             )
         return session_id
@@ -499,7 +692,9 @@ class Storage:
                 return None
             return state_from_persistable(character, json.loads(row["state_json"]))
 
-    def list_sessions(self, limit: int = 50, offset: int = 0) -> list[dict]:
+    def list_sessions(
+        self, limit: int = 50, offset: int = 0, *, owner_id: str | None = None
+    ) -> list[dict]:
         """Return summary rows ordered by ``updated_at`` descending.
 
         Each row is ``{id, title, world_theme, created_at, updated_at,
@@ -514,9 +709,11 @@ class Storage:
                 "c.character_name AS character_name "
                 "FROM sessions AS s "
                 "LEFT JOIN characters AS c ON c.session_id = s.id "
+                + ("WHERE s.owner_id = ? " if owner_id is not None else "")
+                +
                 "ORDER BY s.updated_at DESC "
                 "LIMIT ? OFFSET ?",
-                (limit, offset),
+                (owner_id, limit, offset) if owner_id is not None else (limit, offset),
             ).fetchall()
             result: list[dict] = []
             for row in rows:
@@ -531,6 +728,13 @@ class Storage:
                     }
                 )
         return result
+
+    def session_owned_by(self, session_id: str, owner_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND owner_id = ?",
+                (session_id, owner_id),
+            ).fetchone() is not None
 
     def rename_session(self, session_id: str, title: str) -> bool:
         """Set ``title`` for ``session_id``; return ``True`` if a row changed."""

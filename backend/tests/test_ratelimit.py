@@ -15,11 +15,12 @@ from open_tavern.api.main import create_app
 from open_tavern.api.runtime import get_storage
 from open_tavern.character.models import AbilityScores, CharacterSheet
 from open_tavern.storage import Storage
+from tests.conftest import OwnedStorage, authenticated_client
 
 
 @pytest.fixture
 def storage() -> Storage:
-    store = Storage(":memory:")
+    store = OwnedStorage(":memory:")
     store.init()
     yield store
     store.close()
@@ -42,7 +43,7 @@ def _client(storage: Storage, fake: _NarratingClient | None = None) -> TestClien
     app.dependency_overrides[get_storage] = lambda: storage
     if fake is not None:
         app.dependency_overrides[get_client] = lambda: fake
-    return TestClient(app)
+    return authenticated_client(app, storage)
 
 
 def _seed_character(storage: Storage) -> str:

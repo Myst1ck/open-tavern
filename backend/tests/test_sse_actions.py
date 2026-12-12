@@ -25,6 +25,7 @@ from open_tavern.api.runtime import get_storage
 from open_tavern.character.models import AbilityScores, CharacterSheet
 from open_tavern.storage import Storage
 from open_tavern.story.client import LLMClientError
+from tests.conftest import OwnedStorage, authenticated_client
 
 
 def _parse_sse(body: str) -> list[tuple[str, dict]]:
@@ -75,7 +76,7 @@ class _ScriptedClient:
 
 @pytest.fixture
 def storage() -> Storage:
-    store = Storage(":memory:")
+    store = OwnedStorage(":memory:")
     store.init()
     yield store
     store.close()
@@ -85,7 +86,7 @@ def _client(storage: Storage, fake: _ScriptedClient) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_client] = lambda: fake
-    return TestClient(app)
+    return authenticated_client(app, storage)
 
 
 def _seed_character(storage: Storage) -> str:
@@ -114,6 +115,9 @@ def _post_action(
     resp = client.post(f"/sessions/{session_id}/actions", json={"action": action})
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
+    assert "no-cache" in resp.headers["cache-control"]
+    assert "no-store" in resp.headers["cache-control"]
+    assert resp.headers["x-accel-buffering"] == "no"
     return _parse_sse(resp.text)
 
 
@@ -217,7 +221,7 @@ def test_executor_slot_released_when_stream_is_never_read(storage, monkeypatch):
             "type": "http",
             "method": "POST",
             "path": "/",
-            "headers": [],
+            "headers": [(b"authorization", f"Bearer {storage.test_token}".encode())],
             "client": ("127.0.0.1", 1),
         }
     )

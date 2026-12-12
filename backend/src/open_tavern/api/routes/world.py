@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from open_tavern.api import guards
 from open_tavern.api.llm import ChatClient, get_per_request_client, llm_failure
 from open_tavern.api.runtime import run_llm_task
 from open_tavern.api.schemas import WorldGenerateRequest, WorldGenerateResponse
@@ -36,7 +35,6 @@ async def generate_world(
             status_code=422,
             detail="description is required unless surprise is true",
         )
-    guards.enforce_rate_limit(request, guards.world_limiter, "world")
     prompt = world_gen_prompt(description, surprise=body.surprise)
 
     def _call():
