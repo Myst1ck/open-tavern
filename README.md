@@ -77,6 +77,32 @@ npm run dev
 
 Open the printed URL (default `http://localhost:5173`).
 
+### Accounts
+
+Choose **Create an account** on the sign-in screen. Usernames are 3–32 ASCII
+letters, digits, underscores or hyphens; passwords must be at least 8 characters.
+There is no password reset or recovery, so keep the password safe. Sign out from
+the account control in the header.
+
+The bearer token is kept in this tab's `sessionStorage` (or memory if storage
+is unavailable), not in a cookie or `localStorage`. Closing the tab normally
+ends that browser session, though browser session restore may retain it. A tab opened with an opener may initially receive a copy of
+the opener's session storage; sign out or use a separate browser profile when
+sharing a device. Server tokens expire after 30 days and sign-out attempts to
+revoke the current token.
+
+Tales and non-secret settings sync to the account. API keys remain in plaintext
+in this browser's `localStorage`, scoped to the account; they are not synced and
+must be entered separately on another browser or device. They are sent to the
+backend with generation requests for forwarding to the configured provider,
+but are not stored by the backend. Browser scripts on the same origin can read
+the keys. Sign-out does not delete them from the browser.
+
+Existing anonymous database rows remain preserved but are not assigned to an
+account and are inaccessible through the account UI/API. Old anonymous browser
+settings are likewise left untouched and are not imported. Back up the database
+before upgrading; there is no automatic migration of anonymous tales.
+
 ## Production (Docker)
 
 ```bash
@@ -85,7 +111,7 @@ docker compose up --build
 
 - Backend container binds `0.0.0.0` internally; host port binds the machine's Tailscale IP (`docker-compose.yml`) — reachable over Tailscale, not LAN. Substitute your own Tailscale IP (`tailscale ip -4`).
 - Non-root user, `restart: unless-stopped`, SQLite in `backend-data` volume.
-- Frontend waits on backend health (`depends_on: service_healthy`); backend `HEALTHCHECK` = `GET /sessions` (auth-exempt).
+- Frontend waits on backend health (`depends_on: service_healthy`); backend `HEALTHCHECK` = `GET /health` (auth-exempt).
 - No API key is required to start — the app boots without any provider configured; AI calls return 503 until a provider is chosen in Settings.
 
 ## Manual play flow
@@ -139,17 +165,18 @@ generation**, **Image generation**.
   Images are **not cached** by the browser or the server (`Cache-Control:
   no-store`); every Generate re-requests the provider.
 - **Key storage** — provider keys are stored in the browser's `localStorage`
-  (`open-tavern-settings`, plaintext, per-origin). The server never stores or
-  sees your key. Local providers send `X-Base-Url` (loopback, LAN, or
+  (`open-tavern-account-keys:<account-id>`, plaintext, per-origin). The backend
+  receives keys for generation requests but does not store them. Local providers send `X-Base-Url` (loopback, LAN, or
   Tailscale host) along with the key; named providers never accept a URL.
 
 ## Install as an app (PWA)
 
-The frontend is installable — a service worker caches read endpoints and the app runs standalone from the home screen.
+The frontend is installable and runs standalone from the home screen. The service
+worker caches app assets, not authenticated API responses.
 
 - **Desktop (Chrome/Edge):** click the install button in the app header (shown when the browser fires `beforeinstallprompt`).
 - **iOS Safari:** **Share → Add to Home Screen** (no install button).
-- **Offline:** `GET /sessions` and `GET /world` are cached NetworkFirst for 5 minutes, so recent data is readable offline. `POST /images/generate` is not cached (no-store). Writes need connectivity and fail fast — no background sync.
+- **Offline:** account restoration, tales, and generation require connectivity; there is no background sync. Images and account API responses are not cached.
 - **Updates:** when a new version ships, a toast appears; **Refresh** reloads into the new build. An 'App ready to work offline' toast also appears on the first visit where the service worker becomes ready.
 - **Requirement:** service workers need a secure context — use Tailscale HTTPS (`https://<machine>.<tailnet>.ts.net`) or `localhost`.
 

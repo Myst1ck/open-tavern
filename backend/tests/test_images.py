@@ -9,10 +9,11 @@ import base64
 import json
 
 import httpx
-from fastapi.testclient import TestClient
 
 import open_tavern.api.routes.images as images_module
 from open_tavern.api.main import create_app
+from open_tavern.api.runtime import get_storage
+from tests.conftest import OwnedStorage, authenticated_client
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 64
@@ -41,7 +42,11 @@ def _client(monkeypatch, handler):
         "_HTTP_CLIENT",
         httpx.Client(transport=transport, timeout=60.0, follow_redirects=False),
     )
-    return TestClient(create_app())
+    store = OwnedStorage(":memory:")
+    store.init()
+    app = create_app()
+    app.dependency_overrides[get_storage] = lambda: store
+    return authenticated_client(app, store)
 
 
 def _post(client, headers=None, body=None):

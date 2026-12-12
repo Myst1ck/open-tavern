@@ -14,13 +14,11 @@ from __future__ import annotations
 
 import json
 
-from fastapi.testclient import TestClient
-
 from open_tavern.api.llm import get_client
 from open_tavern.api.main import create_app
 from open_tavern.api.runtime import get_storage
-from open_tavern.storage import Storage
 from open_tavern.story.style import TONES
+from tests.conftest import OwnedStorage, authenticated_client
 
 #: Raw character sheet the fake LLM returns for generation. Derived values
 #: (modifiers, proficiency bonus, HP) are computed by code, never trusted here.
@@ -87,13 +85,13 @@ class FakeLLMClient:
 
 def test_full_flow_end_to_end() -> None:
     fake = FakeLLMClient()
-    store = Storage(":memory:")
+    store = OwnedStorage(":memory:")
     store.init()
     try:
         app = create_app()
         app.dependency_overrides[get_storage] = lambda: store
         app.dependency_overrides[get_client] = lambda: fake
-        client = TestClient(app)
+        client = authenticated_client(app, store)
 
         # 1. Create a session with a DM narration style.
         resp = client.post(

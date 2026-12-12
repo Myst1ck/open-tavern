@@ -22,6 +22,7 @@ from open_tavern.api.main import create_app
 from open_tavern.api.runtime import get_storage
 from open_tavern.character import normalize
 from open_tavern.storage import Storage
+from tests.conftest import OwnedStorage, authenticated_client
 
 
 class FakeClient:
@@ -40,12 +41,12 @@ def _make_client(storage: Storage, fake: FakeClient) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_client] = lambda: fake
-    return TestClient(app)
+    return authenticated_client(app, storage)
 
 
 @pytest.fixture
 def storage() -> Storage:
-    store = Storage(":memory:")
+    store = OwnedStorage(":memory:")
     store.init()
     yield store
     store.close()

@@ -10,10 +10,11 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from open_tavern.api.routes import ROUTERS
+from open_tavern.api.guards import protect_request
+from open_tavern.api.routes import ROUTERS, auth
 from open_tavern.api.runtime import shutdown_runtime
 
 #: CORS origins used when ``OPEN_TAVERN_ALLOWED_ORIGINS`` is unset. Local-only
@@ -63,8 +64,25 @@ def create_app() -> FastAPI:
             "X-Provider",
         ],
     )
+
+    @application.middleware("http")
+    async def no_store_private_responses(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path not in ("/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"):
+            cache_control = response.headers.get("cache-control", "")
+            directives = {directive.strip().lower() for directive in cache_control.split(",")}
+            if "no-store" not in directives:
+                response.headers["Cache-Control"] = f"{cache_control}, no-store" if cache_control else "no-store"
+        return response
+
     for router in ROUTERS:
-        application.include_router(router)
+        dependencies = [] if router is auth.router else [Depends(protect_request)]
+        application.include_router(router, dependencies=dependencies)
+
+    @application.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
     return application
 
 

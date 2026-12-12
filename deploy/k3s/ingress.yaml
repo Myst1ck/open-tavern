@@ -51,6 +51,20 @@ spec:
                 name: frontend
                 port:
                   number: 5173
+          - path: /auth
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 5173
+          - path: /settings
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 5173
           - path: /tavern
             pathType: Prefix
             backend:

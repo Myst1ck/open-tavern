@@ -22,6 +22,7 @@ from open_tavern.api.runtime import get_storage
 from open_tavern.character import normalize
 from open_tavern.story.client import LLMClientError
 from open_tavern.story.prompts import refine_prose_prompt
+from tests.conftest import OwnedStorage, authenticated_client
 
 
 class FakeClient:
@@ -75,7 +76,7 @@ def _make_client(storage, fake) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_client] = lambda: fake
-    return TestClient(app)
+    return authenticated_client(app, storage)
 
 
 def _seed_character(storage, session_id: str) -> None:
@@ -85,9 +86,7 @@ def _seed_character(storage, session_id: str) -> None:
 
 @pytest.fixture
 def storage():
-    from open_tavern.storage import Storage
-
-    store = Storage(":memory:")
+    store = OwnedStorage(":memory:")
     store.init()
     yield store
     store.close()

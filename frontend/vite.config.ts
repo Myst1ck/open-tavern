@@ -18,6 +18,8 @@ const backendProxy = {
   "/sessions": proxyTarget,
   "/world": proxyTarget,
   "/images": proxyTarget,
+  "/auth": proxyTarget,
+  "/settings": proxyTarget,
   // Subpath variants: tailscale serve forwards /tavern/* to vite, which must
   // strip the prefix before proxying to the backend. Hardcoded /tavern matches
   // the default VITE_BASE; root serving uses the entries above.
@@ -30,6 +32,14 @@ const backendProxy = {
     rewrite: (path: string) => path.replace(/^\/tavern/, ""),
   },
   "/tavern/images": {
+    target: proxyTarget,
+    rewrite: (path: string) => path.replace(/^\/tavern/, ""),
+  },
+  "/tavern/auth": {
+    target: proxyTarget,
+    rewrite: (path: string) => path.replace(/^\/tavern/, ""),
+  },
+  "/tavern/settings": {
     target: proxyTarget,
     rewrite: (path: string) => path.replace(/^\/tavern/, ""),
   },
@@ -73,23 +83,6 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: "index.html",
-        runtimeCaching: [
-          {
-            urlPattern: /^\/(sessions|world)\b/,
-            method: "GET",
-            handler: "NetworkFirst",
-            options: {
-              cacheName: "api-cache",
-              expiration: {
-                maxAgeSeconds: 300,
-                maxEntries: 60,
-              },
-              cacheableResponse: {
-                statuses: [200],
-              },
-            },
-          },
-        ],
       },
       devOptions: {
         enabled: true,

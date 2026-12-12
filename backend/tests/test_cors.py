@@ -2,8 +2,8 @@
 
 Origins come from ``OPEN_TAVERN_ALLOWED_ORIGINS`` (comma-separated) with a
 localhost-only default. Allowed origins receive CORS headers; disallowed
-origins get none. ``GET /sessions`` is used as the probe route — it is
-auth-exempt; the probe tests back the app with an isolated in-memory store.
+origins get none. ``GET /sessions`` is probed with an authenticated account
+and an isolated in-memory store.
 """
 
 from __future__ import annotations
@@ -13,21 +13,21 @@ from fastapi.testclient import TestClient
 
 from open_tavern.api.main import _allowed_origins, create_app
 from open_tavern.api.runtime import get_storage
-from open_tavern.storage import Storage
+from tests.conftest import OwnedStorage, authenticated_client
 
 
 @pytest.fixture
-def storage() -> Storage:
-    store = Storage(":memory:")
+def storage() -> OwnedStorage:
+    store = OwnedStorage(":memory:")
     store.init()
     yield store
     store.close()
 
 
-def _client(storage: Storage) -> TestClient:
+def _client(storage: OwnedStorage) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_storage] = lambda: storage
-    return TestClient(app)
+    return authenticated_client(app, storage)
 
 
 def _get_with_origin(client: TestClient, origin: str):

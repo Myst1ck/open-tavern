@@ -20,7 +20,6 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
-from open_tavern.api import guards
 from open_tavern.api.runtime import run_llm_task
 from open_tavern.story.client import validate_local_base_url
 
@@ -212,8 +211,6 @@ async def generate_image(
         local_base_url = None
     else:
         raise HTTPException(status_code=400, detail=f"Unknown X-Provider: {provider}")
-
-    guards.enforce_rate_limit(request, guards.image_limiter, "images")
 
     image = await run_llm_task(
         lambda: _fetch_image(target_url, api_key, model, body.prompt, local_base_url=local_base_url)

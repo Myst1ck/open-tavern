@@ -1,3 +1,4 @@
+import { authHeaders, getAuthEpoch, getStoredToken } from "../auth-session.ts";
 import { cachedSettings, settingsHeaders } from "./settings.ts";
 
 // API calls are same-origin. When the app is served under a subpath (e.g.
@@ -37,6 +38,28 @@ export class ApiError extends Error {
 /** Shown when the total request budget elapses before a response arrives. */
 const TIMEOUT_MESSAGE =
   "Request timed out — the storyteller took too long. Try again.";
+
+/**
+ * Session-expiry hook: the auth gate registers this to drop back to sign-in.
+ * Null when nobody is listening (tests, pre-gate renders).
+ */
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+/**
+ * Fire the expiry hook only while the token that earned the 401 is still the
+ * stored one: a stale response from a previous account (token replaced by a
+ * switch or a cleared logout) must never sign out the next account.
+ */
+function maybeNotifyUnauthorized(sentToken: string | null, epoch: number): void {
+  if (sentToken === null || sentToken !== getStoredToken() || epoch !== getAuthEpoch()) {
+    return;
+  }
+  unauthorizedHandler?.();
+}
 
 /**
  * Shared request preamble for buffered and streaming calls. Sends the request
@@ -87,16 +110,29 @@ export async function prepareRequest(
     external?.removeEventListener("abort", onExternalAbort);
   };
   try {
+    // Capture the token at send time: the 401 expiry check compares against
+    // this snapshot, so a response that outlives an account switch is stale.
+    const epoch = getAuthEpoch();
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      ...authHeaders(),
+      ...(options.llm ? settingsHeaders(cachedSettings) : {}),
+    });
+    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+    const authorization = headers.get("authorization");
+    const sentToken = authorization?.match(/^Bearer (.+)$/i)?.[1] ?? null;
     const response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
       signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        ...(options.llm ? settingsHeaders(cachedSettings) : {}),
-        ...Object.fromEntries(new Headers(init.headers)),
-      },
+      headers,
     });
+    if (epoch !== getAuthEpoch()) throw new Error("Session changed");
     if (!response.ok) {
+      // Game/settings 401s mean the session expired or was revoked elsewhere;
+      // credential endpoints own their 401s as form errors.
+      if (response.status === 401 && !path.startsWith("/auth/")) {
+        maybeNotifyUnauthorized(sentToken, epoch);
+      }
       throw new ApiError(response.status, await errorDetail(response));
     }
     return { response, timer, signal: controller.signal, cleanup };
@@ -140,6 +176,7 @@ export async function request<T>(
   timeoutMs: number = REQUEST_TIMEOUT_MS,
   options: RequestOptions = {},
 ): Promise<T> {
+  const epoch = getAuthEpoch();
   const { response, signal, cleanup } = await prepareRequest(
     path,
     init,
@@ -150,7 +187,9 @@ export async function request<T>(
     if (response.status === 204) {
       return undefined as T;
     }
-    return (await response.json()) as T;
+    const result = (await response.json()) as T;
+    if (epoch !== getAuthEpoch()) throw new Error("Session changed");
+    return result;
   } catch (err) {
     // The timer aborts the request; surface a readable message instead of the
     // raw DOMException text ("signal is aborted without reason").

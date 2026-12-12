@@ -15,11 +15,13 @@ import {
   renameSession,
 } from "./api/sessions";
 import {
+  applyEffectiveSettings,
   loadSettings,
   saveSettings,
   type TavernSettings,
 } from "./api/settings";
 import { DEFAULT_DM_STYLE } from "./api/style";
+import { pushAccountSettings, saveAccountKeys } from "./api/sync";
 import {
   type ActionKind,
   type CharacterSheet,
@@ -30,6 +32,7 @@ import {
   type Session,
   type SessionSummary,
 } from "./api/types";
+import { type Account, getAuthEpoch, getStoredToken } from "./auth-session";
 import CharacterCreationView from "./components/CharacterCreationView";
 import CharacterSheetView from "./components/CharacterSheet";
 import Chat from "./components/Chat";
@@ -45,7 +48,6 @@ import SavedTalesList, { UNTITLED_TALE_LABEL } from "./components/SavedTalesList
 import SceneIllustration from "./components/SceneIllustration";
 import SettingsPanel from "./components/SettingsPanel";
 import StateView from "./components/StateView";
-import UpdateToast from "./components/UpdateToast";
 import WorldGenView from "./components/WorldGenView";
 import { applyTheme } from "./theme";
 import { newEntryId, type TranscriptEntry } from "./transcript";
@@ -159,7 +161,18 @@ export function D20Mark({ className }: { className: string }) {
   );
 }
 
-export default function App() {
+export default function App({
+  account = null,
+  initialSettings = null,
+  onSignOut,
+}: {
+  /** Signed-in account; null on the legacy (pre-gate) render path. */
+  account?: Account | null;
+  /** Effective settings restored by the auth gate (server + local keys). */
+  initialSettings?: TavernSettings | null;
+  /** Sign-out control callback; present only for a gated account session. */
+  onSignOut?: () => void;
+} = {}) {
   const [phase, setPhase] = useState<Phase>("home");
   const [session, setSession] = useState<Session | null>(null);
   const [dmStyle, setDmStyle] = useState<DmStyle>(DEFAULT_DM_STYLE);
@@ -168,7 +181,9 @@ export default function App() {
   const [entries, setEntries] = useState<TranscriptEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [settings, setSettings] = useState<TavernSettings>(loadSettings);
+  const [settings, setSettings] = useState<TavernSettings>(
+    () => initialSettings ?? loadSettings(),
+  );
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsBusy, setSessionsBusy] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
@@ -314,13 +329,46 @@ export default function App() {
     return () => mq.removeEventListener("change", onChange);
   }, [settings.theme]);
 
-  const handleSaveSettings = (next: TavernSettings): boolean => {
-    const ok = saveSettings(next);
-    if (ok) {
-      setSettings(next);
-      applyTheme(next.theme);
+  /**
+   * Save settings. Signed-out/legacy renders keep the local-only path; an
+   * account session syncs the whitelisted preferences to the server and
+   * retains the API keys in this account's local key store. The token and
+   * epoch are captured up front: a save that completes after a sign-out or
+   * account switch writes nothing into the next account's state or cache.
+   */
+  const handleSaveSettings = async (next: TavernSettings): Promise<boolean> => {
+    if (account === null) {
+      const ok = saveSettings(next);
+      if (ok) {
+        setSettings(next);
+        applyTheme(next.theme);
+      }
+      return ok;
     }
-    return ok;
+    const token = getStoredToken();
+    const epoch = getAuthEpoch();
+    if (token === null) return false;
+    // Keys stay browser-side, scoped to this account; the server never sees them.
+    const keysSaved = saveAccountKeys(account.id, {
+      textApiKey: next.text.apiKey,
+      imageApiKey: next.image.apiKey,
+    });
+    if (!keysSaved) return false;
+    try {
+      await pushAccountSettings(next, token);
+    } catch {
+      // Server copy unchanged; the local keys above are still this account's.
+      return false;
+    }
+    if (getAuthEpoch() !== epoch) {
+      // Account changed mid-save: drop the result instead of mutating the
+      // next account's in-memory settings or theme.
+      return false;
+    }
+    applyEffectiveSettings(next);
+    setSettings(next);
+    applyTheme(next.theme);
+    return true;
   };
 
   const handleDmStyleChange = (ownerId: string, next: DmStyle) => {
@@ -596,9 +644,22 @@ export default function App() {
             {session.world_theme} · {session.session_id.slice(0, 8)}
           </span>
         )}
+        {account !== null && onSignOut !== undefined && (
+          <span className="account-control">
+            <span className="account-name" title={account.username}>
+              {account.username}
+            </span>
+            <button
+              type="button"
+              className="account-signout"
+              onClick={onSignOut}
+            >
+              Sign out
+            </button>
+          </span>
+        )}
         <InstallButton />
       </header>
-      <UpdateToast />
       <div className="workspace">
         <nav className="workspace-nav" aria-label="Workspace">
           <div className="workspace-nav-primary">
@@ -722,6 +783,7 @@ export default function App() {
             <CharacterCreationView
               key={session.session_id}
               sessionId={session.session_id}
+              accountId={account?.id ?? null}
               onCharacterCreated={handleCharacterCreated}
               onBack={handleBackToWorldGen}
               onBusyChange={setSetupBusy}

@@ -62,7 +62,6 @@ async def create_character(
     runs on the bounded executor, so the per-session lock is only ever
     waited on from an executor worker — never the shared threadpool.
     """
-    guards.enforce_rate_limit(request, guards.character_limiter, "character")
     await asyncio.to_thread(guards.ensure_session, storage, session_id)
 
     def _generate() -> CharacterResponse:
@@ -124,7 +123,6 @@ async def create_class_preview(
     client: ChatClient = Depends(get_per_request_client),
 ) -> ClassResponse:
     """Generate a class definition preview from a concept; nothing is persisted."""
-    guards.enforce_rate_limit(request, guards.character_limiter, "class")
     await asyncio.to_thread(guards.ensure_session, storage, session_id)
 
     def _preview():
@@ -161,7 +159,6 @@ async def refine_character(
     (``refine_prose`` returns ``None``) the original stored prose is returned
     verbatim — a silent fallback, never an error.
     """
-    guards.enforce_rate_limit(request, guards.character_limiter, "refine")
     await asyncio.to_thread(guards.ensure_session, storage, session_id)
     character = await asyncio.to_thread(guards.require_character, storage, session_id)
     context = replace(

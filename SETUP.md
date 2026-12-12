@@ -15,7 +15,7 @@ Date: 2026-12-12. Stack: React 19 + Vite 6 frontend (pnpm), FastAPI backend (uv 
 
 ## Health checks
 
-- `curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/sessions` → 200
+- `curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/health` → 200
 - `curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:5173/tavern/` → 200
 
 ## Env vars (names only)

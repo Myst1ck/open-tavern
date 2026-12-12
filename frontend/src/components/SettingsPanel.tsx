@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 
 import {
   DEFAULT_LOCAL_IMAGE_BASE_URL,
@@ -22,7 +22,8 @@ const SETTINGS_CATEGORIES: ReadonlyArray<{ id: SettingsCategoryId; label: string
 
 interface SettingsPanelProps {
   initial: TavernSettings;
-  onSave: (settings: TavernSettings) => boolean;
+  /** Sync legacy/local save or async account sync; resolves to success. */
+  onSave: (settings: TavernSettings) => boolean | Promise<boolean>;
   /** Starting category; defaults to Appearance. */
   initialCategory?: SettingsCategoryId;
 }
@@ -106,6 +107,11 @@ export default function SettingsPanel({
   const [saved, setSaved] = useState(false);
   const [denied, setDenied] = useState(false);
   const [errors, setErrors] = useState<SettingsErrors>({});
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const savedDraftRef = useRef(initial);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   const resetStatus = () => {
     setSaved(false);
@@ -113,9 +119,14 @@ export default function SettingsPanel({
     setErrors({});
   };
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (savingRef.current) return;
     const validation = validateSettings(draft);
+    // Unconfigured or locally missing credentials must not block theme-only
+    // saves; changed provider sections still require full validation.
+    if (draft.text === savedDraftRef.current.text) delete validation.text;
+    if (draft.image === savedDraftRef.current.image) delete validation.image;
     const invalid = firstInvalidCategory(validation);
     if (invalid) {
       setErrors(validation);
@@ -127,9 +138,23 @@ export default function SettingsPanel({
       setDenied(false);
       return;
     }
-    const ok = onSave(draft);
-    setSaved(ok);
-    setDenied(!ok);
+    // Awaited so an account sync (server PUT) reports its real outcome;
+    // a synchronous local save resolves immediately.
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const ok = await onSave(draft);
+      if (ok) savedDraftRef.current = draft;
+      if (draftRef.current === draft) {
+        setSaved(ok);
+        setDenied(!ok);
+      }
+    } catch {
+      if (draftRef.current === draft) setDenied(true);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   const updateTheme = (theme: Theme) => {
@@ -184,8 +209,8 @@ export default function SettingsPanel({
     <div className="settings-page">
       <p className="settings-storage-warning" role="note">
         Browser storage: your API key is stored in this browser's localStorage
-        (plaintext, this origin only) and sent with each request. The server
-        never stores or sees your key.
+        (plaintext, this origin only). Generation requests send it to the server
+        for forwarding to your provider; the server does not store it.
       </p>
       <form onSubmit={handleSubmit} noValidate>
         <div className="settings-categories" role="group" aria-label="Settings sections">
@@ -385,13 +410,13 @@ export default function SettingsPanel({
         )}
 
         <div className="settings-actions">
-          <button type="submit">Save settings</button>
+          <button type="submit" disabled={saving}>Save settings</button>
           <p className="settings-saved" role="status">
             {saved ? "Settings saved." : ""}
           </p>
           {denied && (
             <p className="settings-error" role="alert">
-              Could not save — browser storage is unavailable.
+              Could not save settings. Check your connection and browser storage, then retry.
             </p>
           )}
         </div>

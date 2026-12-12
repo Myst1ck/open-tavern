@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { type BeforeInstallPromptEvent, deferredPrompt } from "../main";
+import { type BeforeInstallPromptEvent, deferredPrompt } from "../install-prompt";
 
 function isIos(): boolean {
   if (typeof navigator === "undefined") {
