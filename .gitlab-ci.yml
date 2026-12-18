@@ -20,6 +20,7 @@ variables:
 
 test:
   stage: test
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
   script:
     - cd backend
     - uv sync --extra dev
