@@ -33,7 +33,7 @@ build-images:
   # runner. Real intent: podman build ./backend -> $BACKEND_IMAGE and
   # podman build --build-arg VITE_BASE=/tavern/ ./frontend -> $FRONTEND_IMAGE (subpath arg mandatory).
   script:
-    - echo "UNVERIFIED: image build inside rootless-podman runner not exercised yet. See comments above and deploy/k3s/README.md."
+    - 'echo "UNVERIFIED: image build inside rootless-podman runner not exercised yet. See comments above and deploy/k3s/README.md."'
   allow_failure: true
 
 deploy-prod:
@@ -47,5 +47,5 @@ deploy-prod:
   # -> kubectl -n home rollout restart deploy/open-tavern-backend / -frontend
   # -> kubectl -n home rollout status ... -> curl $PROD_URL (expect 200).
   script:
-    - echo "UNVERIFIED runner permissions (sudo k3s ctr / kubectl). Manual flow: .omp/commands/deploy-prod.md + deploy/k3s/README.md. This job must not gate merges."
+    - 'echo "UNVERIFIED runner permissions (sudo k3s ctr / kubectl). Manual flow: .omp/commands/deploy-prod.md + deploy/k3s/README.md. This job must not gate merges."'
   allow_failure: true
