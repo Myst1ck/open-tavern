@@ -87,7 +87,7 @@ it("AuthGate gates on restoration when a token exists: no gameplay before resolv
   assert.doesNotMatch(html, /type="password"/);
 });
 
-it("App renders the account control with username and sign-out when signed in", () => {
+it("App offers Account in the existing side navigation and header when signed in", () => {
   const html = renderToString(
     createElement(App, {
       account: { id: "7", username: "aria" },
@@ -95,11 +95,14 @@ it("App renders the account control with username and sign-out when signed in", 
       onSignOut: () => {},
     }),
   );
-  assert.match(html, /aria/);
-  assert.match(html, /Sign out/);
+  assert.match(html, /<nav\b[^>]*aria-label="Workspace"/);
+  assert.match(html, /id="workspace-nav-account"[^>]*>Account<\/button>/);
+  assert.match(html, /id="account-open-button"[^>]*>Account<\/button>/);
+  const header = html.match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0] ?? "";
+  assert.doesNotMatch(header, /class="account-signout"/);
 });
 
-it("App renders no sign-out control without an account (legacy render path)", () => {
+it("App renders no account destinations or sign-out without an account (legacy render path)", () => {
   const html = renderToString(createElement(App, { initialSettings: null }));
-  assert.doesNotMatch(html, /Sign out/);
+  assert.doesNotMatch(html, /Sign out|workspace-nav-account|account-open-button/);
 });

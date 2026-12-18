@@ -33,6 +33,7 @@ import {
   type SessionSummary,
 } from "./api/types";
 import { type Account, getAuthEpoch, getStoredToken } from "./auth-session";
+import AccountPanel from "./components/AccountPanel";
 import CharacterCreationView from "./components/CharacterCreationView";
 import CharacterSheetView from "./components/CharacterSheet";
 import Chat from "./components/Chat";
@@ -55,18 +56,19 @@ import { useTurnStream } from "./useTurnStream";
 
 type Phase = "home" | "worldgen" | "character" | "play";
 
-type WorkspaceViewId = "home" | "settings";
+type WorkspaceViewId = "home" | "settings" | "account";
 type WorkspaceDestinationId = WorkspaceViewId | "new-session";
 
 /** Top-level workspace destinations, listed before the sessions group. A
  *  resumed campaign marks its saved tale instead, so only one destination
  *  owns the current indicator. */
 const WORKSPACE_PRIMARY_DESTINATIONS: {
-  id: "home" | "settings";
+  id: WorkspaceViewId;
   label: string;
 }[] = [
   { id: "home", label: "Home" },
   { id: "settings", label: "Settings" },
+  { id: "account", label: "Account" },
 ];
 
 function toMessage(err: unknown): string {
@@ -615,7 +617,9 @@ export default function App({
   const currentDestination: WorkspaceDestinationId | null =
     view === "settings"
       ? "settings"
-      : phase === "worldgen" ||
+      : view === "account"
+        ? "account"
+        : phase === "worldgen" ||
           ((phase === "character" || phase === "play") &&
             !activeSessionIsListed)
         ? "new-session"
@@ -625,6 +629,11 @@ export default function App({
   // Session-changing navigation waits for turns, item actions, loads and
   // setup creates; Settings is a pure view switch and stays available.
   const navLocked = busy || itemBusy || setupBusy;
+  const canOpenAccount = account !== null && onSignOut !== undefined;
+  const openAccount = () => {
+    if (!canOpenAccount || navLocked) return;
+    setView("account");
+  };
   const currentSessionId =
     view === "home" &&
     (phase === "character" || phase === "play") &&
@@ -644,26 +653,26 @@ export default function App({
             {session.world_theme} · {session.session_id.slice(0, 8)}
           </span>
         )}
-        {account !== null && onSignOut !== undefined && (
-          <span className="account-control">
-            <span className="account-name" title={account.username}>
-              {account.username}
-            </span>
-            <button
-              type="button"
-              className="account-signout"
-              onClick={onSignOut}
-            >
-              Sign out
-            </button>
-          </span>
+        {canOpenAccount && (
+          <button
+            type="button"
+            id="account-open-button"
+            className="account-open"
+            aria-label="Account"
+            disabled={navLocked}
+            onClick={openAccount}
+          >
+            Account
+          </button>
         )}
         <InstallButton />
       </header>
       <div className="workspace">
         <nav className="workspace-nav" aria-label="Workspace">
           <div className="workspace-nav-primary">
-            {WORKSPACE_PRIMARY_DESTINATIONS.map((item) => {
+            {WORKSPACE_PRIMARY_DESTINATIONS.filter(
+              (item) => item.id !== "account" || canOpenAccount,
+            ).map((item) => {
               const current = currentDestination === item.id;
               return (
                 <button
@@ -676,9 +685,11 @@ export default function App({
                   onClick={() => {
                     if (item.id === "home") {
                       handleBackToHome();
-                      return;
+                    } else if (item.id === "account") {
+                      openAccount();
+                    } else {
+                      setView("settings");
                     }
-                    setView("settings");
                   }}
                 >
                   {item.label}
@@ -900,6 +911,15 @@ export default function App({
           >
             <SettingsPanel initial={settings} onSave={handleSaveSettings} />
           </section>
+          {canOpenAccount && onSignOut !== undefined && (
+            <section
+              className={`workspace-panel${view === "account" ? "" : " workspace-hidden"}`}
+              id="workspace-panel-account"
+              aria-labelledby="workspace-nav-account"
+            >
+              <AccountPanel username={account.username} onSignOut={onSignOut} />
+            </section>
+          )}
         </main>
       </div>
     </div>
