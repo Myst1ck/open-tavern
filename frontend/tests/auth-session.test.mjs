@@ -314,3 +314,78 @@ describe("settings sync", () => {
     assert.deepEqual(sync.loadAccountKeys("acct-x"), { textApiKey: "", imageApiKey: "" });
   });
 });
+
+describe("credential sync client", () => {
+  it("GETs /settings/credentials with the captured bearer token", async () => {
+    stubFetch(() => new Response(JSON.stringify({
+      available: true,
+      text: { saved: true },
+      image: { saved: false },
+    }), { headers: { "Content-Type": "application/json" } }));
+    const status = await sync.getCredentialStatus("tok-1");
+    assert.equal(fetchCalls[0].url.endsWith("/settings/credentials"), true);
+    assert.equal(fetchCalls[0].init.method, undefined);
+    assert.equal(new Headers(fetchCalls[0].init.headers).get("authorization"), "Bearer tok-1");
+    assert.deepEqual(status, {
+      available: true,
+      text: { saved: true },
+      image: { saved: false },
+    });
+  });
+
+  it("PUTs /settings/credentials with the whitelist plus explicit credential ops", async () => {
+    stubFetch(() => new Response(JSON.stringify({
+      credentials: { text: { saved: true }, image: { saved: false } },
+    }), { headers: { "Content-Type": "application/json" } }));
+    const draft = {
+      ...DEFAULT_SETTINGS,
+      theme: "dark",
+      text: { provider: "openai", model: "gpt-x", apiKey: "sk-new", baseUrl: "" },
+    };
+    const ops = sync.buildCredentialOps({
+      textEdited: true,
+      textKey: "sk-new",
+      removeText: false,
+      imageEdited: false,
+      imageKey: "",
+      removeImage: false,
+    });
+    const result = await sync.putCredentialSettings(
+      "tok-1",
+      sync.credentialSettingsBody(draft, ops),
+    );
+    assert.equal(fetchCalls[0].init.method, "PUT");
+    assert.equal(fetchCalls[0].url.endsWith("/settings/credentials"), true);
+    assert.equal(new Headers(fetchCalls[0].init.headers).get("authorization"), "Bearer tok-1");
+    const body = JSON.parse(fetchCalls[0].init.body);
+    assert.deepEqual(body.credentials, {
+      text: { action: "set", apiKey: "sk-new" },
+      image: { action: "keep" },
+    });
+    assert.deepEqual(body.text, { provider: "openai", model: "gpt-x", baseUrl: "" });
+    assert.deepEqual(body.image, { provider: "off", model: "", baseUrl: "" });
+    assert.deepEqual(result, { credentials: { text: { saved: true }, image: { saved: false } } });
+  });
+
+  it("keep and remove ops carry no apiKey field", () => {
+    const ops = sync.buildCredentialOps({
+      textEdited: false,
+      textKey: "",
+      removeText: true,
+      imageEdited: false,
+      imageKey: "",
+      removeImage: false,
+    });
+    const body = sync.credentialSettingsBody(DEFAULT_SETTINGS, ops);
+    assert.deepEqual(body.credentials.text, { action: "remove" });
+    assert.equal("apiKey" in body.credentials.text, false);
+    assert.deepEqual(body.credentials.image, { action: "keep" });
+  });
+
+  it("binds the credential PUT to the captured token even after the stored token changed", async () => {
+    stubFetch(() => new Response("{}", { headers: { "Content-Type": "application/json" } }));
+    session.storeToken("tok-new");
+    await sync.putCredentialSettings("tok-old", {});
+    assert.equal(new Headers(fetchCalls[0].init.headers).get("authorization"), "Bearer tok-old");
+  });
+});

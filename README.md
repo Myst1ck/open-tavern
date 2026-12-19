@@ -91,17 +91,42 @@ the opener's session storage; sign out or use a separate browser profile when
 sharing a device. Server tokens expire after 30 days and sign-out attempts to
 revoke the current token.
 
-Tales and non-secret settings sync to the account. API keys remain in plaintext
-in this browser's `localStorage`, scoped to the account; they are not synced and
-must be entered separately on another browser or device. They are sent to the
-backend with generation requests for forwarding to the configured provider,
-but are not stored by the backend. Browser scripts on the same origin can read
-the keys. Sign-out does not delete them from the browser.
+Tales and non-secret settings sync to the account. API keys entered in this
+browser remain in plaintext in `localStorage`, scoped to the account; they are
+sent to the backend with generation requests for forwarding to the configured
+provider, but the old `/settings` endpoint never stores them. Browser scripts on
+the same origin can read them. Sign-out does not delete them from the browser.
+Keys can instead be saved to the account for cross-device use (below); existing
+browser-local keys are never uploaded automatically.
 
 Existing anonymous database rows remain preserved but are not assigned to an
 account and are inaccessible through the account UI/API. Old anonymous browser
 settings are likewise left untouched and are not imported. Back up the database
 before upgrading; there is no automatic migration of anonymous tales.
+
+### API key sync
+
+Text and image API keys can be saved to the account so generation works from a
+clean browser after sign-in. Two endpoints back this:
+
+- `GET /settings/credentials` — reports `available` plus per-slot `saved`
+  flags. It never returns key material.
+- `PUT /settings/credentials` — saves the non-secret settings plus an explicit
+  `keep` / `set` / `remove` action per slot. `keep` with a blank key reuses the
+  stored key; changing provider or destination invalidates the binding and
+  requires a new key. A failed save changes neither settings nor credentials.
+
+Keys are stored as ciphertext only, encrypted with a Fernet key from the
+`OPEN_TAVERN_CREDENTIALS_KEY` environment variable and bound to the account,
+provider, and normalized destination. The variable is a deployment secret: keep
+it out of the database and backups; losing it means re-entering keys (stored
+ciphertext is never overwritten or deleted as a fallback). Without it the
+server reports `available: false` and `set` fails with 503 — browser-only mode.
+The legacy `PUT /settings` still rejects `apiKey` fields, so old clients cannot
+sync secrets. Synced keys require HTTPS on the browser-to-app and
+app-to-provider links; `local` providers are only accepted over `https://`.
+Removing a saved key clears the server copy but does not revoke the key at the
+provider — rotate it there if it leaked.
 
 ## Production (Docker)
 

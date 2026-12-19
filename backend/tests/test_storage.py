@@ -154,7 +154,7 @@ def test_migration_preserves_legacy_unversioned_saves(tmp_path):
     assert {"title", "updated_at", "state_json", "premise"} <= cols
     assert "rolls_json" in message_cols
     assert rows == [("abc", "gothic")]
-    assert version is not None and version["value"] == "7"
+    assert version is not None and version["value"] == "8"
 
 
 def test_migration_applies_steps_in_order(tmp_path):
@@ -198,7 +198,7 @@ def test_migration_applies_steps_in_order(tmp_path):
     assert "items" in tables
     assert {"title", "updated_at", "state_json", "premise"} <= cols
     assert rows == [("abc", "gothic")]
-    assert version is not None and version["value"] == "7"
+    assert version is not None and version["value"] == "8"
 
 
 def test_migration_v4_adds_dm_style_column(tmp_path):
@@ -239,7 +239,7 @@ def test_migration_v4_adds_dm_style_column(tmp_path):
     # v4 -> v5 adds dm_style_json; existing columns and rows survive.
     assert "dm_style_json" in cols
     assert rows == [("abc", "gothic", "a cursed inn")]
-    assert version is not None and version["value"] == "7"
+    assert version is not None and version["value"] == "8"
 
 
 def test_migration_refuses_newer_database(tmp_path):

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useRegisterSW } from "virtual:pwa-register/react";
 
 export default function UpdateToast() {
@@ -6,6 +7,17 @@ export default function UpdateToast() {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
   } = useRegisterSW();
+
+  // The offline-ready notice is informational: cap how long it can sit over
+  // whatever the user is editing (at 375px it floats above the action bar).
+  // needRefresh demands a decision, so it stays until dismissed.
+  useEffect(() => {
+    if (!offlineReady) {
+      return;
+    }
+    const timer = window.setTimeout(() => setOfflineReady(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, [offlineReady, setOfflineReady]);
 
   const close = () => {
     setOfflineReady(false);

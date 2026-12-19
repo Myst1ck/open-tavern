@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Open-source AI text RPG — Old Greg's Tavern style"
 requires-python = ">=3.13"
 dependencies = [
+    "cryptography",
     "fastapi",
     "httpx",
     "pydantic",

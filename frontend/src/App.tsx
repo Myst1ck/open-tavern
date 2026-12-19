@@ -21,7 +21,14 @@ import {
   type TavernSettings,
 } from "./api/settings";
 import { DEFAULT_DM_STYLE } from "./api/style";
-import { pushAccountSettings, saveAccountKeys } from "./api/sync";
+import {
+  type CredentialOps,
+  credentialSettingsBody,
+  type CredentialStatus,
+  pushAccountSettings,
+  putCredentialSettings,
+  saveAccountKeys,
+} from "./api/sync";
 import {
   type ActionKind,
   type CharacterSheet,
@@ -33,6 +40,7 @@ import {
   type SessionSummary,
 } from "./api/types";
 import { type Account, getAuthEpoch, getStoredToken } from "./auth-session";
+import AccountPanel from "./components/AccountPanel";
 import CharacterCreationView from "./components/CharacterCreationView";
 import CharacterSheetView from "./components/CharacterSheet";
 import Chat from "./components/Chat";
@@ -55,18 +63,19 @@ import { useTurnStream } from "./useTurnStream";
 
 type Phase = "home" | "worldgen" | "character" | "play";
 
-type WorkspaceViewId = "home" | "settings";
+type WorkspaceViewId = "home" | "settings" | "account";
 type WorkspaceDestinationId = WorkspaceViewId | "new-session";
 
 /** Top-level workspace destinations, listed before the sessions group. A
  *  resumed campaign marks its saved tale instead, so only one destination
  *  owns the current indicator. */
 const WORKSPACE_PRIMARY_DESTINATIONS: {
-  id: "home" | "settings";
+  id: WorkspaceViewId;
   label: string;
 }[] = [
   { id: "home", label: "Home" },
   { id: "settings", label: "Settings" },
+  { id: "account", label: "Account" },
 ];
 
 function toMessage(err: unknown): string {
@@ -164,12 +173,18 @@ export function D20Mark({ className }: { className: string }) {
 export default function App({
   account = null,
   initialSettings = null,
+  credentialStatus = null,
   onSignOut,
 }: {
   /** Signed-in account; null on the legacy (pre-gate) render path. */
   account?: Account | null;
   /** Effective settings restored by the auth gate (server + local keys). */
   initialSettings?: TavernSettings | null;
+  /**
+   * Credential sync status restored by the auth gate; null means browser-only
+   * (anonymous, degraded or unsynced account).
+   */
+  credentialStatus?: CredentialStatus | null;
   /** Sign-out control callback; present only for a gated account session. */
   onSignOut?: () => void;
 } = {}) {
@@ -184,6 +199,11 @@ export default function App({
   const [settings, setSettings] = useState<TavernSettings>(
     () => initialSettings ?? loadSettings(),
   );
+  // A successful credential save refreshes the status from the server
+  // response; the restored prop stays the baseline until then.
+  const [credentialStatusOverride, setCredentialStatusOverride] =
+    useState<CredentialStatus | null>(null);
+  const credentialSync = credentialStatusOverride ?? credentialStatus ?? null;
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsBusy, setSessionsBusy] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
@@ -331,12 +351,19 @@ export default function App({
 
   /**
    * Save settings. Signed-out/legacy renders keep the local-only path; an
-   * account session syncs the whitelisted preferences to the server and
-   * retains the API keys in this account's local key store. The token and
-   * epoch are captured up front: a save that completes after a sign-out or
-   * account switch writes nothing into the next account's state or cache.
+   * account session without credential ops syncs the whitelisted preferences
+   * to the server and retains the API keys in this account's local key store.
+   * With ops (credential sync available) a single PUT /settings/credentials
+   * commits the settings and the explicit per-slot key ops: the local key
+   * copies are rewritten only AFTER the server confirms, so a failed save
+   * leaves them (and the typed inputs) untouched. The token and epoch are
+   * captured up front: a save that completes after a sign-out or account
+   * switch writes nothing into the next account's state, keys or cache.
    */
-  const handleSaveSettings = async (next: TavernSettings): Promise<boolean> => {
+  const handleSaveSettings = async (
+    next: TavernSettings,
+    ops?: CredentialOps,
+  ): Promise<boolean> => {
     if (account === null) {
       const ok = saveSettings(next);
       if (ok) {
@@ -348,6 +375,43 @@ export default function App({
     const token = getStoredToken();
     const epoch = getAuthEpoch();
     if (token === null) return false;
+    if (ops !== undefined) {
+      // Credential-aware save: server first, local copies second.
+      let result;
+      try {
+        result = await putCredentialSettings(token, credentialSettingsBody(next, ops));
+      } catch {
+        // Server copy unchanged; local keys and typed inputs stay as they were.
+        return false;
+      }
+      if (getAuthEpoch() !== epoch || getStoredToken() !== token) {
+        // Account changed mid-save: drop the result instead of writing into
+        // the next account's key store, settings or theme.
+        return false;
+      }
+      // Only the slots whose key moved to (or away from) the account lose
+      // their local copies; keep slots retain the browser-side key as-is.
+      const cleared: TavernSettings = {
+        ...next,
+        text: ops.text.action === "keep" ? next.text : { ...next.text, apiKey: "" },
+        image: ops.image.action === "keep" ? next.image : { ...next.image, apiKey: "" },
+      };
+      saveAccountKeys(account.id, {
+        textApiKey: cleared.text.apiKey,
+        imageApiKey: cleared.image.apiKey,
+      });
+      if (result?.credentials) {
+        setCredentialStatusOverride({
+          available: true,
+          text: { saved: Boolean(result.credentials.text?.saved) },
+          image: { saved: Boolean(result.credentials.image?.saved) },
+        });
+      }
+      applyEffectiveSettings(cleared);
+      setSettings(cleared);
+      applyTheme(cleared.theme);
+      return true;
+    }
     // Keys stay browser-side, scoped to this account; the server never sees them.
     const keysSaved = saveAccountKeys(account.id, {
       textApiKey: next.text.apiKey,
@@ -615,7 +679,9 @@ export default function App({
   const currentDestination: WorkspaceDestinationId | null =
     view === "settings"
       ? "settings"
-      : phase === "worldgen" ||
+      : view === "account"
+        ? "account"
+        : phase === "worldgen" ||
           ((phase === "character" || phase === "play") &&
             !activeSessionIsListed)
         ? "new-session"
@@ -625,6 +691,11 @@ export default function App({
   // Session-changing navigation waits for turns, item actions, loads and
   // setup creates; Settings is a pure view switch and stays available.
   const navLocked = busy || itemBusy || setupBusy;
+  const canOpenAccount = account !== null && onSignOut !== undefined;
+  const openAccount = () => {
+    if (!canOpenAccount || navLocked) return;
+    setView("account");
+  };
   const currentSessionId =
     view === "home" &&
     (phase === "character" || phase === "play") &&
@@ -644,26 +715,26 @@ export default function App({
             {session.world_theme} · {session.session_id.slice(0, 8)}
           </span>
         )}
-        {account !== null && onSignOut !== undefined && (
-          <span className="account-control">
-            <span className="account-name" title={account.username}>
-              {account.username}
-            </span>
-            <button
-              type="button"
-              className="account-signout"
-              onClick={onSignOut}
-            >
-              Sign out
-            </button>
-          </span>
+        {canOpenAccount && (
+          <button
+            type="button"
+            id="account-open-button"
+            className="account-open"
+            aria-label="Account"
+            disabled={navLocked}
+            onClick={openAccount}
+          >
+            Account
+          </button>
         )}
         <InstallButton />
       </header>
       <div className="workspace">
         <nav className="workspace-nav" aria-label="Workspace">
           <div className="workspace-nav-primary">
-            {WORKSPACE_PRIMARY_DESTINATIONS.map((item) => {
+            {WORKSPACE_PRIMARY_DESTINATIONS.filter(
+              (item) => item.id !== "account" || canOpenAccount,
+            ).map((item) => {
               const current = currentDestination === item.id;
               return (
                 <button
@@ -676,9 +747,11 @@ export default function App({
                   onClick={() => {
                     if (item.id === "home") {
                       handleBackToHome();
-                      return;
+                    } else if (item.id === "account") {
+                      openAccount();
+                    } else {
+                      setView("settings");
                     }
-                    setView("settings");
                   }}
                 >
                   {item.label}
@@ -898,8 +971,21 @@ export default function App({
             id="workspace-panel-settings"
             aria-labelledby="workspace-nav-settings"
           >
-            <SettingsPanel initial={settings} onSave={handleSaveSettings} />
+            <SettingsPanel
+              initial={settings}
+              onSave={handleSaveSettings}
+              credentialSync={credentialSync}
+            />
           </section>
+          {canOpenAccount && onSignOut !== undefined && (
+            <section
+              className={`workspace-panel${view === "account" ? "" : " workspace-hidden"}`}
+              id="workspace-panel-account"
+              aria-labelledby="workspace-nav-account"
+            >
+              <AccountPanel username={account.username} onSignOut={onSignOut} />
+            </section>
+          )}
         </main>
       </div>
     </div>

@@ -67,7 +67,7 @@ export default function SignInView({
     <div className="auth-screen">
       <form className="panel auth-panel" onSubmit={handleSubmit}>
         <h2 id="auth-heading">
-          {mode === "signin" ? "Sign in" : "Create account"}
+          {mode === "signin" ? "Sign in to Open Tavern" : "Create an Open Tavern account"}
         </h2>
         <p className="muted">
           {mode === "signin"
@@ -101,7 +101,7 @@ export default function SignInView({
         {shownError !== null && (
           <p className="error" role="alert">{shownError}</p>
         )}
-        <button type="submit" disabled={disabled}>
+        <button type="submit" className="primary" disabled={disabled}>
           {submitting
             ? "One moment…"
             : mode === "signin"
@@ -110,7 +110,7 @@ export default function SignInView({
         </button>
         <button
           type="button"
-          className="auth-switch"
+          className="auth-switch secondary"
           disabled={disabled}
           onClick={() => switchMode(mode === "signin" ? "register" : "signin")}
         >
