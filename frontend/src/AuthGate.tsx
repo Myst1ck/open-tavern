@@ -4,7 +4,9 @@ import { type AuthResult, fetchMe, logoutAccount } from "./api/auth";
 import { setUnauthorizedHandler } from "./api/http";
 import { applyEffectiveSettings, DEFAULT_SETTINGS } from "./api/settings";
 import {
+  type CredentialStatus,
   fetchAccountSettings,
+  getCredentialStatus,
   loadAccountKeys,
   mergeAccountSettings,
 } from "./api/sync";
@@ -24,7 +26,13 @@ type GateState =
   | { status: "checking" }
   | { status: "restore-failed" }
   | { status: "signed-out"; notice: string | null }
-  | { status: "signed-in"; account: Account; settings: ReturnType<typeof mergeAccountSettings> };
+  | {
+      status: "signed-in";
+      account: Account;
+      settings: ReturnType<typeof mergeAccountSettings>;
+      /** null when the status fetch failed: the app degrades to browser-only. */
+      credentialStatus: CredentialStatus | null;
+    };
 
 /**
  * Retire the pre-accounts service-worker API cache. Old builds cached read
@@ -73,10 +81,19 @@ export default function AuthGate() {
       const account = { id: String(user.id), username: user.username };
       const server = await fetchAccountSettings();
       if (!current()) return;
+      // Credential status is best-effort: a failure degrades the session to
+      // browser-only (null) instead of gating sign-in or blocking the app.
+      let credentialStatus: CredentialStatus | null = null;
+      try {
+        credentialStatus = await getCredentialStatus(getStoredToken() ?? "");
+      } catch {
+        credentialStatus = null;
+      }
+      if (!current()) return;
       const settings = mergeAccountSettings(server, loadAccountKeys(account.id));
       applyEffectiveSettings(settings);
       applyTheme(settings.theme);
-      setState({ status: "signed-in", account, settings });
+      setState({ status: "signed-in", account, settings, credentialStatus });
     } catch (err) {
       if (!current()) return;
       if (err instanceof Error && "status" in err && (err as { status: number }).status === 401) {
@@ -182,6 +199,7 @@ export default function AuthGate() {
         key={state.account.id}
         account={state.account}
         initialSettings={state.settings}
+        credentialStatus={state.credentialStatus}
         onSignOut={handleSignOut}
       />
       <UpdateToast />

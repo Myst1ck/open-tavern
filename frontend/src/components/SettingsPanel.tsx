@@ -8,11 +8,17 @@ import {
   sanitizeAscii,
   type SettingsCategoryId,
   type SettingsErrors,
+  stripUnchangedSectionErrors,
   type TavernSettings,
   type TextProvider,
   type Theme,
   validateSettings,
 } from "../api/settings";
+import {
+  buildCredentialOps,
+  type CredentialOps,
+  type CredentialStatus,
+} from "../api/sync";
 
 const SETTINGS_CATEGORIES: ReadonlyArray<{ id: SettingsCategoryId; label: string }> = [
   { id: "appearance", label: "Appearance" },
@@ -22,10 +28,23 @@ const SETTINGS_CATEGORIES: ReadonlyArray<{ id: SettingsCategoryId; label: string
 
 interface SettingsPanelProps {
   initial: TavernSettings;
-  /** Sync legacy/local save or async account sync; resolves to success. */
-  onSave: (settings: TavernSettings) => boolean | Promise<boolean>;
+  /**
+   * Sync legacy/local save or async account sync; resolves to success. With
+   * credential sync active, `ops` carries the explicit per-slot key ops
+   * (set/keep/remove) computed from the draft; otherwise it is undefined.
+   */
+  onSave: (
+    settings: TavernSettings,
+    ops?: CredentialOps,
+  ) => boolean | Promise<boolean>;
   /** Starting category; defaults to Appearance. */
   initialCategory?: SettingsCategoryId;
+  /**
+   * Credential sync status from the auth gate: null/undefined (anonymous or
+   * degraded) renders the browser-only flow; `available: false` shows the
+   * browser-only indication; `available: true` enables saved-key markers.
+   */
+  credentialSync?: CredentialStatus | null;
 }
 
 const THEME_OPTIONS: ReadonlyArray<{ value: Theme; label: string; context: string }> = [
@@ -101,6 +120,7 @@ export default function SettingsPanel({
   initial,
   onSave,
   initialCategory = "appearance",
+  credentialSync = null,
 }: SettingsPanelProps) {
   const [draft, setDraft] = useState<TavernSettings>(initial);
   const [category, setCategory] = useState<SettingsCategoryId>(initialCategory);
@@ -108,10 +128,22 @@ export default function SettingsPanel({
   const [denied, setDenied] = useState(false);
   const [errors, setErrors] = useState<SettingsErrors>({});
   const [saving, setSaving] = useState(false);
+  // Staged server-side key removals (per slot); typing a new key clears them.
+  const [removeText, setRemoveText] = useState(false);
+  const [removeImage, setRemoveImage] = useState(false);
   const savingRef = useRef(false);
   const savedDraftRef = useRef(initial);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  // Hydrated key values, captured once: a slot whose draft key still equals
+  // its hydrated value was never edited by the user, so a legacy pre-filled
+  // local key is never auto-uploaded to the account.
+  const textKeyBaselineRef = useRef(initial.text.apiKey);
+  const imageKeyBaselineRef = useRef(initial.image.apiKey);
+
+  const sync = credentialSync !== null && credentialSync.available ? credentialSync : null;
+  const textSaved = sync !== null && sync.text.saved;
+  const imageSaved = sync !== null && sync.image.saved;
 
   const resetStatus = () => {
     setSaved(false);
@@ -122,11 +154,15 @@ export default function SettingsPanel({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (savingRef.current) return;
-    const validation = validateSettings(draft);
     // Unconfigured or locally missing credentials must not block theme-only
-    // saves; changed provider sections still require full validation.
-    if (draft.text === savedDraftRef.current.text) delete validation.text;
-    if (draft.image === savedDraftRef.current.image) delete validation.image;
+    // saves; unchanged named-provider slots with a blank key and no saved key
+    // (e.g. right after a removal) still surface their error.
+    const validation = stripUnchangedSectionErrors(
+      validateSettings(draft, { textSaved, imageSaved }),
+      draft,
+      savedDraftRef.current,
+      { textSaved, imageSaved },
+    );
     const invalid = firstInvalidCategory(validation);
     if (invalid) {
       setErrors(validation);
@@ -143,8 +179,32 @@ export default function SettingsPanel({
     savingRef.current = true;
     setSaving(true);
     try {
-      const ok = await onSave(draft);
-      if (ok) savedDraftRef.current = draft;
+      const ops = sync === null ? undefined : buildCredentialOps({
+        textEdited: draft.text.apiKey !== textKeyBaselineRef.current,
+        textKey: draft.text.apiKey,
+        removeText,
+        imageEdited: draft.image.apiKey !== imageKeyBaselineRef.current,
+        imageKey: draft.image.apiKey,
+        removeImage,
+      });
+      const ok = await onSave(draft, ops);
+      if (ok) {
+        // Server confirmed: clear the local copies of the slots whose key
+        // moved to (or away from) the account and re-baseline so an untouched
+        // field never re-uploads. Failed saves keep the typed input and the
+        // local copies exactly as they were.
+        const nextDraft: TavernSettings = ops === undefined ? draft : {
+          ...draft,
+          text: ops.text.action === "keep" ? draft.text : { ...draft.text, apiKey: "" },
+          image: ops.image.action === "keep" ? draft.image : { ...draft.image, apiKey: "" },
+        };
+        savedDraftRef.current = nextDraft;
+        textKeyBaselineRef.current = nextDraft.text.apiKey;
+        imageKeyBaselineRef.current = nextDraft.image.apiKey;
+        if (nextDraft !== draft) setDraft(nextDraft);
+        setRemoveText(false);
+        setRemoveImage(false);
+      }
       if (draftRef.current === draft) {
         setSaved(ok);
         setDenied(!ok);
@@ -164,16 +224,20 @@ export default function SettingsPanel({
 
   const updateText = (patch: Partial<TavernSettings["text"]>) => {
     resetStatus();
+    // Typing a new key overrides a staged removal.
+    if (patch.apiKey !== undefined) setRemoveText(false);
     setDraft((prev) => ({ ...prev, text: { ...prev.text, ...patch } }));
   };
 
   const updateImage = (patch: Partial<TavernSettings["image"]>) => {
     resetStatus();
+    if (patch.apiKey !== undefined) setRemoveImage(false);
     setDraft((prev) => ({ ...prev, image: { ...prev.image, ...patch } }));
   };
 
   const changeTextProvider = (provider: TextProvider) => {
     resetStatus();
+    setRemoveText(false);
     // No retention infrastructure: switching provider clears the associated
     // model/key/base URL so a stale value never leaks to a different endpoint.
     setDraft((prev) => ({
@@ -189,6 +253,7 @@ export default function SettingsPanel({
 
   const changeImageProvider = (provider: ImageProvider) => {
     resetStatus();
+    setRemoveImage(false);
     setDraft((prev) => ({
       ...prev,
       image: {
@@ -208,9 +273,11 @@ export default function SettingsPanel({
   return (
     <div className="settings-page">
       <p className="settings-storage-warning" role="note">
-        Browser storage: your API key is stored in this browser's localStorage
-        (plaintext, this origin only). Generation requests send it to the server
-        for forwarding to your provider; the server does not store it.
+        {sync !== null
+          ? "Keys you save to your account work on every device you sign in on. Saved keys are stored with your account and never shown again; leave a key field blank to keep the saved key."
+          : credentialSync !== null
+            ? "Account key sync is unavailable — keys stay in this browser (browser-only). Existing browser-only keys are not copied automatically."
+            : "Browser storage: your API key is stored in this browser's localStorage (plaintext, this origin only). Generation requests send it to the server for forwarding to your provider; the server does not store it."}
       </p>
       <form onSubmit={handleSubmit} noValidate>
         <div className="settings-categories" role="group" aria-label="Settings sections">
@@ -288,9 +355,33 @@ export default function SettingsPanel({
                 type="password"
                 value={text.apiKey}
                 onChange={(event) => updateText({ apiKey: sanitizeAscii(event.target.value) })}
-                placeholder="sk-..."
+                placeholder={textSaved ? "Leave blank to keep saved key" : "sk-..."}
                 autoComplete="off"
               />
+              {sync !== null && textSaved && !removeText && (
+                <>
+                  <p className="settings-saved" role="note">Saved to account</p>
+                  <button
+                    type="button"
+                    className="settings-key-remove"
+                    onClick={() => setRemoveText(true)}
+                  >
+                    Remove key from account
+                  </button>
+                </>
+              )}
+              {sync !== null && textSaved && removeText && (
+                <>
+                  <p className="settings-help">Will be removed on save</p>
+                  <button
+                    type="button"
+                    className="settings-key-remove"
+                    onClick={() => setRemoveText(false)}
+                  >
+                    Undo removal
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -304,10 +395,35 @@ export default function SettingsPanel({
                 type="password"
                 value={text.apiKey}
                 onChange={(event) => updateText({ apiKey: sanitizeAscii(event.target.value) })}
-                placeholder={text.provider === "openai" ? "sk-..." : "sk-or-..."}
+                placeholder={textSaved
+                  ? "Leave blank to keep saved key"
+                  : text.provider === "openai" ? "sk-..." : "sk-or-..."}
                 autoComplete="off"
-                required
               />
+              {sync !== null && textSaved && !removeText && (
+                <>
+                  <p className="settings-saved" role="note">Saved to account</p>
+                  <button
+                    type="button"
+                    className="settings-key-remove"
+                    onClick={() => setRemoveText(true)}
+                  >
+                    Remove key from account
+                  </button>
+                </>
+              )}
+              {sync !== null && textSaved && removeText && (
+                <>
+                  <p className="settings-help">Will be removed on save</p>
+                  <button
+                    type="button"
+                    className="settings-key-remove"
+                    onClick={() => setRemoveText(false)}
+                  >
+                    Undo removal
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -364,9 +480,33 @@ export default function SettingsPanel({
                 type="password"
                 value={image.apiKey}
                 onChange={(event) => updateImage({ apiKey: sanitizeAscii(event.target.value) })}
-                placeholder="sk-..."
+                placeholder={imageSaved ? "Leave blank to keep saved key" : "sk-..."}
                 autoComplete="off"
               />
+              {sync !== null && imageSaved && !removeImage && (
+                <>
+                  <p className="settings-saved" role="note">Saved to account</p>
+                  <button
+                    type="button"
+                    className="settings-key-remove"
+                    onClick={() => setRemoveImage(true)}
+                  >
+                    Remove key from account
+                  </button>
+                </>
+              )}
+              {sync !== null && imageSaved && removeImage && (
+                <>
+                  <p className="settings-help">Will be removed on save</p>
+                  <button
+                    type="button"
+                    className="settings-key-remove"
+                    onClick={() => setRemoveImage(false)}
+                  >
+                    Undo removal
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -380,10 +520,35 @@ export default function SettingsPanel({
                 type="password"
                 value={image.apiKey}
                 onChange={(event) => updateImage({ apiKey: sanitizeAscii(event.target.value) })}
-                placeholder={image.provider === "openai" ? "sk-..." : "sk-or-..."}
+                placeholder={imageSaved
+                  ? "Leave blank to keep saved key"
+                  : image.provider === "openai" ? "sk-..." : "sk-or-..."}
                 autoComplete="off"
-                required
               />
+              {sync !== null && imageSaved && !removeImage && (
+                <>
+                  <p className="settings-saved" role="note">Saved to account</p>
+                  <button
+                    type="button"
+                    className="settings-key-remove"
+                    onClick={() => setRemoveImage(true)}
+                  >
+                    Remove key from account
+                  </button>
+                </>
+              )}
+              {sync !== null && imageSaved && removeImage && (
+                <>
+                  <p className="settings-help">Will be removed on save</p>
+                  <button
+                    type="button"
+                    className="settings-key-remove"
+                    onClick={() => setRemoveImage(false)}
+                  >
+                    Undo removal
+                  </button>
+                </>
+              )}
             </>
           )}
 

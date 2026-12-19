@@ -9,10 +9,14 @@ import base64
 import json
 
 import httpx
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
 
 import open_tavern.api.routes.images as images_module
 from open_tavern.api.main import create_app
 from open_tavern.api.runtime import get_storage
+from open_tavern.storage.account_credentials import normalize_destination
 from tests.conftest import OwnedStorage, authenticated_client
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
@@ -406,3 +410,158 @@ def test_server_provider_rejected_400(monkeypatch):
     resp = _post(client, headers={"X-Provider": "server", "X-API-Key": "sk", "X-Model": "m"})
 
     assert resp.status_code == 400
+
+
+# --- Account-synced image API keys -------------------------------------------
+
+
+@pytest.fixture
+def cred_store(monkeypatch):
+    """OwnedStorage with a deployment Fernet key so credentials can be seeded."""
+    monkeypatch.setenv("OPEN_TAVERN_CREDENTIALS_KEY", Fernet.generate_key().decode())
+    store = OwnedStorage(":memory:")
+    store.init()
+    return store
+
+
+def _client_for_store(monkeypatch, handler, store):
+    """Authenticated image client bound to a specific storage instance."""
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        images_module,
+        "_HTTP_CLIENT",
+        httpx.Client(transport=transport, timeout=60.0, follow_redirects=False),
+    )
+    app = create_app()
+    app.dependency_overrides[get_storage] = lambda: store
+    return authenticated_client(app, store)
+
+
+def _seed_image_key(store, provider, base_url, api_key):
+    store.set_account_credential(
+        store.test_owner_id,
+        "image",
+        provider,
+        normalize_destination(provider, base_url),
+        api_key,
+    )
+
+
+def test_signed_in_fresh_device_uses_synced_image_key(monkeypatch, cred_store):
+    captured: dict = {}
+    client = _client_for_store(monkeypatch, _ok_handler(captured), cred_store)
+    _seed_image_key(cred_store, "openai", "", "sk-synced-image")
+
+    resp = _post(client, headers={"X-Provider": "openai", "X-Model": "gpt-image-1"})
+
+    assert resp.status_code == 200
+    assert resp.content == PNG_BYTES
+    assert captured["url"] == "https://api.openai.com/v1/images/generations"
+    assert captured["headers"]["authorization"] == "Bearer sk-synced-image"
+
+
+def test_synced_image_key_bound_to_other_provider_names_the_stored_provider(monkeypatch, cred_store):
+    captured: dict = {}
+    client = _client_for_store(monkeypatch, _ok_handler(captured), cred_store)
+    _seed_image_key(cred_store, "openai", "", "sk-synced-image")
+
+    resp = _post(client, headers={"X-Provider": "openrouter", "X-Model": "m"})
+
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "OpenAI" in detail
+    assert "could not be used" not in detail
+    assert "sk-synced-image" not in resp.text
+    assert "openrouter.ai" not in resp.text
+    assert captured == {}
+
+
+def test_image_x_api_key_header_takes_precedence(monkeypatch, cred_store):
+    captured: dict = {}
+    client = _client_for_store(monkeypatch, _ok_handler(captured), cred_store)
+    _seed_image_key(cred_store, "openai", "", "sk-synced-image")
+
+    resp = _post(client, headers={"X-Provider": "openai", "X-API-Key": "sk-browser", "X-Model": "m"})
+
+    assert resp.status_code == 200
+    assert captured["headers"]["authorization"] == "Bearer sk-browser"
+
+
+def test_image_local_http_destination_does_not_use_synced_key(monkeypatch, cred_store):
+    captured: dict = {}
+    client = _client_for_store(monkeypatch, _ok_handler(captured), cred_store)
+    _seed_image_key(cred_store, "local", "http://127.0.0.1:8000/v1", "sk-synced-local")
+
+    resp = _post(client, headers={
+        "X-Provider": "local",
+        "X-Base-Url": "http://127.0.0.1:8000/v1",
+        "X-Model": "flux.1-schnell",
+    })
+
+    assert resp.status_code == 200
+    assert captured["url"] == "http://127.0.0.1:8000/v1/images/generations"
+    assert "authorization" not in captured["headers"]
+
+
+def test_image_anonymous_request_still_rejected_by_guard(monkeypatch, cred_store):
+    # No Authorization header: the router guard rejects before provider routing.
+    transport = httpx.MockTransport(_ok_handler({}))
+    monkeypatch.setattr(
+        images_module,
+        "_HTTP_CLIENT",
+        httpx.Client(transport=transport, timeout=60.0, follow_redirects=False),
+    )
+    app = create_app()
+    app.dependency_overrides[get_storage] = lambda: cred_store
+    client = TestClient(app)
+
+    resp = _post(client, headers={"X-Provider": "openai", "X-Model": "m"})
+
+    assert resp.status_code == 401
+
+
+def test_image_upstream_3xx_with_synced_key_not_followed(monkeypatch, cred_store):
+    calls: list[str] = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "https://evil.example/steal"})
+
+    client = _client_for_store(monkeypatch, handler, cred_store)
+    _seed_image_key(cred_store, "openai", "", "sk-synced-image")
+
+    resp = _post(client, headers={"X-Provider": "openai", "X-Model": "m"})
+
+    assert resp.status_code == 502
+    assert resp.json()["detail"] == "Image generation failed"
+    assert "evil" not in resp.text
+    assert calls == ["https://api.openai.com/v1/images/generations"]
+
+
+def test_image_unavailable_credential_key_gives_generic_503(monkeypatch, cred_store):
+    captured: dict = {}
+    client = _client_for_store(monkeypatch, _ok_handler(captured), cred_store)
+    _seed_image_key(cred_store, "openai", "", "sk-synced-image")
+    monkeypatch.delenv("OPEN_TAVERN_CREDENTIALS_KEY")
+
+    resp = _post(client, headers={"X-Provider": "openai", "X-Model": "m"})
+
+    assert resp.status_code == 503
+    assert "could not be used" in resp.json()["detail"]
+    assert "sk-synced-image" not in resp.text
+    assert "OPEN_TAVERN_CREDENTIALS_KEY" not in resp.text
+    assert captured == {}
+
+
+def test_image_rotated_deployment_key_gives_generic_503(monkeypatch, cred_store):
+    captured: dict = {}
+    client = _client_for_store(monkeypatch, _ok_handler(captured), cred_store)
+    _seed_image_key(cred_store, "openai", "", "sk-synced-image")
+    monkeypatch.setenv("OPEN_TAVERN_CREDENTIALS_KEY", Fernet.generate_key().decode())
+
+    resp = _post(client, headers={"X-Provider": "openai", "X-Model": "m"})
+
+    assert resp.status_code == 503
+    assert "could not be used" in resp.json()["detail"]
+    assert "sk-synced-image" not in resp.text
+    assert captured == {}

@@ -28,6 +28,34 @@ Date: 2026-12-18. Worktree: `fix-accounts` (branch `fix/accounts`). Stack: FastA
 - `OPEN_TAVERN_PROXY_TARGET` — frontend proxy target; default `http://127.0.0.1:8000`.
 - `VITE_BASE` — frontend base path; managed local run uses `/tavern/`.
 - `OPEN_TAVERN_TRUST_PROXY` — optional; unset by default.
+- `OPEN_TAVERN_CREDENTIALS_KEY` — optional Fernet key for synced account API keys (see below). Unset/invalid = browser-only mode.
+
+## Account API key sync (OPEN_TAVERN_CREDENTIALS_KEY)
+
+Text/image API keys saved from account Settings can be synced to the signed-in
+account so a clean browser resolves them without re-entry. The database stores
+only Fernet ciphertext bound to account, slot, provider and normalized
+destination; the deployment key never lives in the DB.
+
+- **Generate the key** (once per deployment):
+  `cd backend && uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
+- **Provision it separately from the database and its backups**: set
+  `OPEN_TAVERN_CREDENTIALS_KEY` in the server environment only. Never commit
+  it, never store it beside `OPEN_TAVERN_DB`, and do not include it in DB
+  backup archives — a DB-only leak must not yield usable keys.
+- **Key loss**: losing the key makes stored keys undecryptable. There is no
+  recovery path; users must re-enter their keys in Settings. The server never
+  falls back to plaintext.
+- **Manual rotation**: rotating the key requires users to re-save (replace)
+  every stored key; there is no rotation UI or automation.
+- **Unset or invalid key**: credential sync is disabled; the app runs in
+  browser-only mode (keys stay in each browser, never uploaded).
+- **HTTPS requirement**: synced keys traverse the browser-to-app and
+  app-to-provider links; deploy behind HTTPS only. Never expose the app over
+  plain HTTP when sync is enabled.
+- **Operator/server trust**: encryption protects against a database-only
+  leak. A compromised or malicious operator of the running server can read
+  usable credentials from memory. Only run on hosts you trust.
 
 ## Ports / URLs
 

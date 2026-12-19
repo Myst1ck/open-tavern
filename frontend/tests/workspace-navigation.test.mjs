@@ -5,6 +5,20 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { createServer } from "vite";
 
+// Stub browser storage before App/auth-session load: the settings-save paths
+// read/write localStorage (account key store) and sessionStorage (token).
+const wsStorage = () => {
+  const values = new Map();
+  return {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => { values.set(key, String(value)); },
+    removeItem: (key) => { values.delete(key); },
+    clear: () => { values.clear(); },
+  };
+};
+globalThis.localStorage = wsStorage();
+globalThis.sessionStorage = wsStorage();
+
 // Drive App's real handlers with deterministic hook state and deferred API calls.
 const hooks = [];
 let cursor = 0;
@@ -47,6 +61,8 @@ globalThis.workspaceTestApi = {
     return new Promise((resolve) => pending.set(id, resolve));
   },
   equipItem: () => new Promise((resolve) => { finishItem = resolve; }),
+  putCredentialSettings: async () => ({}),
+  keyWrites: [],
 };
 function failSession(id) { failing.add(id); }
 function clearFailures() { failing.clear(); }
@@ -64,6 +80,8 @@ const server = await createServer({
       if (id === "./__workspace-react__") return "\0workspace-react";
       if (id === "./api/sessions") return "\0workspace-sessions";
       if (id === "./api/items") return "\0workspace-items";
+      if (id === "./api/sync") return "\0workspace-sync";
+      if (id === "./theme") return "\0workspace-theme";
       if (id === "./useTurnStream") return "\0workspace-turn";
       if (id.startsWith("./components/")) return `\0workspace-component:${id.split("/").at(-1)}`;
     },
@@ -75,6 +93,16 @@ const server = await createServer({
       if (id === "\0workspace-sessions") return "export const { listSessions, getSession } = globalThis.workspaceTestApi; export const createSession = () => {}, deleteSession = () => {}, getState = () => {}, renameSession = () => {}";
       if (id === "\0workspace-items") return "export const { equipItem } = globalThis.workspaceTestApi; export const deleteItem = () => {}, unequipItem = () => {}, useItem = () => {}";
       if (id === "\0workspace-turn") return "export const useTurnStream = () => ({ reset() {}, send() {} })";
+      if (id === "\0workspace-theme") return "export const applyTheme = () => {};";
+      if (id === "\0workspace-sync") return `
+export const pushAccountSettings = async () => ({});
+export const credentialSettingsBody = () => ({});
+export const saveAccountKeys = (accountId, keys) => {
+  globalThis.workspaceTestApi.keyWrites.push([accountId, keys]);
+  return true;
+};
+export const putCredentialSettings = (...args) => globalThis.workspaceTestApi.putCredentialSettings(...args);
+`;
       if (id.startsWith("\0workspace-component:")) {
         const name = id.split(":")[1];
         const named =
@@ -631,4 +659,80 @@ it("marks each saved tale with a decorative gem so saved tales read distinctly",
   );
   assert.equal((html.match(/tale-gem/g) ?? []).length, 1);
   assert.match(html, /Lantern/);
+});
+
+const credentialDraft = {
+  version: 2,
+  theme: "dark",
+  text: { provider: "openai", model: "gpt-x", apiKey: "sk-new", baseUrl: "" },
+  image: { provider: "local", model: "flux", apiKey: "sk-legacy-img", baseUrl: "http://localhost:8000/v1" },
+};
+const credentialOps = {
+  text: { action: "set", apiKey: "sk-new" },
+  image: { action: "keep" },
+};
+const syncAvailable = { available: true, text: { saved: true }, image: { saved: false } };
+
+it("credential-aware save commits ops, then clears only the set slot's local copy", async () => {
+  let resolvePut;
+  globalThis.workspaceTestApi.putCredentialSettings = () => new Promise((resolve) => { resolvePut = resolve; });
+  globalThis.workspaceTestApi.keyWrites = [];
+  globalThis.sessionStorage.setItem("open-tavern-token", "tok-a");
+  const props = {
+    account: { id: "acct-a", username: "aria" },
+    onSignOut: () => {},
+    credentialStatus: syncAvailable,
+  };
+  let tree = render(props);
+  const onSave = component(tree, "SettingsPanel").props.onSave;
+  const pendingSave = onSave(credentialDraft, credentialOps);
+  resolvePut({ credentials: { text: { saved: true }, image: { saved: false } } });
+  assert.equal(await pendingSave, true);
+  assert.deepEqual(
+    globalThis.workspaceTestApi.keyWrites.at(-1),
+    ["acct-a", { textApiKey: "", imageApiKey: "sk-legacy-img" }],
+    "the set slot's local copy is cleared only after success; the keep slot stays",
+  );
+  tree = render(props);
+  assert.equal(component(tree, "SettingsPanel").props.initial.text.apiKey, "");
+});
+
+it("failed credential save keeps local key copies untouched and reports failure", async () => {
+  globalThis.workspaceTestApi.putCredentialSettings = async () => { throw new Error("offline"); };
+  globalThis.workspaceTestApi.keyWrites = [];
+  globalThis.sessionStorage.setItem("open-tavern-token", "tok-a");
+  const props = {
+    account: { id: "acct-a", username: "aria" },
+    onSignOut: () => {},
+    credentialStatus: { available: true, text: { saved: false }, image: { saved: false } },
+  };
+  const tree = render(props);
+  const onSave = component(tree, "SettingsPanel").props.onSave;
+  const ok = await onSave(credentialDraft, credentialOps);
+  assert.equal(ok, false);
+  assert.deepEqual(globalThis.workspaceTestApi.keyWrites, [], "no local key writes on failure");
+});
+
+it("a late account-A credential save cannot apply after an account switch", async () => {
+  let resolvePut;
+  globalThis.workspaceTestApi.putCredentialSettings = () => new Promise((resolve) => { resolvePut = resolve; });
+  globalThis.workspaceTestApi.keyWrites = [];
+  globalThis.sessionStorage.setItem("open-tavern-token", "tok-a");
+  const props = {
+    account: { id: "acct-a", username: "aria" },
+    onSignOut: () => {},
+    credentialStatus: syncAvailable,
+  };
+  const tree = render(props);
+  const onSave = component(tree, "SettingsPanel").props.onSave;
+  const pendingSave = onSave(credentialDraft, credentialOps);
+  // Account B signs in while A's save is in flight.
+  globalThis.sessionStorage.setItem("open-tavern-token", "tok-b");
+  resolvePut({ credentials: { text: { saved: true }, image: { saved: false } } });
+  assert.equal(await pendingSave, false, "the late result is dropped, not reported as saved");
+  assert.deepEqual(
+    globalThis.workspaceTestApi.keyWrites,
+    [],
+    "account B's key store must not receive account A's save",
+  );
 });

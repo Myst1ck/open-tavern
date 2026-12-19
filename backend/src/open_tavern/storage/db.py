@@ -21,6 +21,14 @@ from uuid import uuid4
 from open_tavern.character import CharacterSheet, normalize
 from open_tavern.character.items import BaseType, Item
 from open_tavern.state import GameState, state_from_persistable, state_to_persistable
+from open_tavern.storage.account_credentials import (
+    SLOTS,
+    CredentialBinding,
+    CredentialMismatchError,
+    CredentialOp,
+    decrypt_credential,
+    encrypt_credential,
+)
 from open_tavern.story.game import RollOutcome
 from open_tavern.story.style import DmStyle, normalize_dm_style
 
@@ -39,10 +47,15 @@ from open_tavern.story.style import DmStyle, normalize_dm_style
 #:   * 7 — adds nullable session ownership; legacy sessions remain unowned.
 #:   * 6 — adds the account tables (``accounts``, ``account_tokens``,
 #:     ``account_settings``) for site accounts and synced preferences.
+#:   * 8 — adds the ``account_credentials`` table: per-account encrypted API
+#:     keys bound to account, slot, provider and normalized destination.
+#:     Only ciphertext is stored; the deployment Fernet key lives in the
+#:     ``OPEN_TAVERN_CREDENTIALS_KEY`` environment variable, never in the
+#:     database.
 #:
 #: Older databases are migrated forward step by step (see ``_MIGRATIONS``);
 #: databases from a newer build are refused, never dropped.
-SCHEMA_VERSION: int = 7
+SCHEMA_VERSION: int = 8
 
 
 class SchemaTooNewError(RuntimeError):
@@ -118,6 +131,21 @@ CREATE TABLE IF NOT EXISTS account_settings (
 );
 """
 
+#: DDL for the per-account credential table (schema v8). Rows hold Fernet
+#: ciphertext only — the plaintext key never touches this database. The
+#: primary key is (account_id, slot): one key per account per slot.
+_CREDENTIALS_SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS account_credentials (
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    slot TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    ciphertext TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, slot)
+);
+"""
+
 #: DDL for all data tables. ``IF NOT EXISTS`` keeps ``init`` idempotent.
 _SCHEMA: str = f"""
 CREATE TABLE IF NOT EXISTS sessions (
@@ -151,6 +179,8 @@ CREATE TABLE IF NOT EXISTS messages (
 {_ITEMS_SCHEMA}
 
 {_ACCOUNTS_SCHEMA}
+
+{_CREDENTIALS_SCHEMA}
 
 CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(owner_id);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
@@ -222,6 +252,7 @@ _MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (5, _add_dm_style_column),  # 4 -> 5: DM narration style column
     (6, _ACCOUNTS_SCHEMA),  # 5 -> 6: accounts, tokens, synced settings
     (7, _add_session_owner),
+    (8, _CREDENTIALS_SCHEMA),  # 7 -> 8: encrypted per-account credentials
 ]
 
 
@@ -540,6 +571,218 @@ class Storage:
                 "settings_json = excluded.settings_json",
                 (account_id, json.dumps(settings)),
             )
+
+    # ── Account credentials ───────────────────────────────────────────────────
+
+    def account_credential_status(self, account_id: str) -> dict[str, bool]:
+        """Return ``{"text": bool, "image": bool}``: which slots hold a row.
+
+        Status only — never reveals the key, its provider, or destination.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT slot FROM account_credentials WHERE account_id = ?",
+                (account_id,),
+            ).fetchall()
+        present = {row["slot"] for row in rows}
+        return {slot: slot in present for slot in SLOTS}
+
+    def set_account_credential(
+        self,
+        account_id: str,
+        slot: str,
+        provider: str,
+        destination: str,
+        api_key: str,
+    ) -> None:
+        """Encrypt ``api_key`` bound to the account/slot and upsert the row.
+
+        Raises:
+            ValueError: If ``slot`` is not one of :data:`SLOTS`.
+            CredentialUnavailableError: If the deployment key is missing or
+                invalid; the existing row is left untouched (no plaintext
+                fallback, no overwrite).
+        """
+        if slot not in SLOTS:
+            raise ValueError(f"unknown credential slot: {slot!r}")
+        ciphertext = encrypt_credential(
+            CredentialBinding(account_id, slot, provider, destination), api_key
+        )
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO account_credentials "
+                "(account_id, slot, provider, destination, ciphertext, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(account_id, slot) DO UPDATE SET "
+                "provider = excluded.provider, "
+                "destination = excluded.destination, "
+                "ciphertext = excluded.ciphertext, "
+                "updated_at = excluded.updated_at",
+                (account_id, slot, provider, destination, ciphertext, _now_iso()),
+            )
+
+    def get_account_credential(
+        self, account_id: str, slot: str, provider: str, destination: str
+    ) -> str | None:
+        """Return the plaintext key for the exact binding, or ``None``.
+
+        ``None`` means no row exists for this account/slot (isolation: another
+        account's key is simply not there).
+
+        Raises:
+            CredentialMismatchError: If the stored provider/destination differ
+                from the requested ones, or the encrypted payload's binding
+                (account, slot, provider, destination) differs.
+            CredentialUnavailableError: Propagated from decryption when the
+                deployment key is missing or invalid.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT provider, destination, ciphertext "
+                "FROM account_credentials WHERE account_id = ? AND slot = ?",
+                (account_id, slot),
+            ).fetchone()
+        if row is None:
+            return None
+        if row["provider"] != provider or row["destination"] != destination:
+            raise CredentialMismatchError(
+                "stored credential binding does not match the requested "
+                "provider/destination"
+            )
+        return decrypt_credential(
+            CredentialBinding(account_id, slot, provider, destination),
+            row["ciphertext"],
+        )
+
+    def account_credential_provider(self, account_id: str, slot: str) -> str | None:
+        """Return the stored credential's ``provider`` for ``account_id``/``slot``.
+
+        Read-only: no decryption, no destination reveal. ``None`` when no row
+        exists. Used to name the bound provider in a client-safe mismatch
+        message; never returns key material.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT provider FROM account_credentials "
+                "WHERE account_id = ? AND slot = ?",
+                (account_id, slot),
+            ).fetchone()
+        if row is None:
+            return None
+        return row["provider"]
+
+    def delete_account_credential(self, account_id: str, slot: str) -> bool:
+        """Delete the stored credential; return ``True`` if a row was removed."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM account_credentials WHERE account_id = ? AND slot = ?",
+                (account_id, slot),
+            )
+        return cur.rowcount > 0
+
+    def apply_account_settings(
+        self,
+        account_id: str,
+        settings: dict,
+        ops: dict[str, CredentialOp],
+    ) -> dict[str, bool]:
+        """Save ``settings`` and apply per-slot credential ``ops`` atomically.
+
+        Everything — every op plus the settings row — commits in one
+        transaction: any failure raises and rolls back, leaving settings and
+        credentials unchanged. ``"set"`` ciphertexts are encrypted before the
+        transaction opens, so a missing deployment key fails with no writes at
+        all.
+
+        Per-slot semantics:
+
+        * ``keep``: if a row exists, its stored provider/destination must equal
+          the op's and the row must decrypt and bind-verify (failures raise);
+          if no row exists, this is a no-op.
+        * ``set``: upsert the bound row with ``op.api_key``.
+        * ``remove``: delete the row.
+        * A slot absent from ``ops`` is kept without any binding check — a
+          no-op that never validates the stored row.
+
+        Returns the post-apply :meth:`account_credential_status`.
+
+        Raises:
+            ValueError: On an unknown slot or action.
+            CredentialUnavailableError: Missing/invalid deployment key.
+            CredentialMismatchError: A ``keep`` op whose stored binding differs.
+        """
+        for slot in ops:
+            if slot not in SLOTS:
+                raise ValueError(f"unknown credential slot: {slot!r}")
+        for op in ops.values():
+            if op.action not in ("keep", "set", "remove"):
+                raise ValueError(f"unknown credential action: {op.action!r}")
+
+        # Precompute "set" ciphertexts before opening the write transaction so
+        # an unavailable key aborts with zero writes.
+        prepared: dict[str, str] = {}
+        for slot, op in ops.items():
+            if op.action == "set":
+                prepared[slot] = encrypt_credential(
+                    CredentialBinding(account_id, slot, op.provider, op.destination),
+                    op.api_key,
+                )
+
+        with self._lock, self._conn:
+            for slot, op in ops.items():
+                if op.action == "keep":
+                    row = self._conn.execute(
+                        "SELECT provider, destination, ciphertext "
+                        "FROM account_credentials WHERE account_id = ? AND slot = ?",
+                        (account_id, slot),
+                    ).fetchone()
+                    if row is None:
+                        continue  # nothing stored: keep is a no-op
+                    if (
+                        row["provider"] != op.provider
+                        or row["destination"] != op.destination
+                    ):
+                        raise CredentialMismatchError(
+                            "cannot keep a credential whose stored binding "
+                            "differs from the requested provider/destination"
+                        )
+                    decrypt_credential(
+                        CredentialBinding(account_id, slot, op.provider, op.destination),
+                        row["ciphertext"],
+                    )
+                elif op.action == "set":
+                    self._conn.execute(
+                        "INSERT INTO account_credentials "
+                        "(account_id, slot, provider, destination, ciphertext, "
+                        "updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(account_id, slot) DO UPDATE SET "
+                        "provider = excluded.provider, "
+                        "destination = excluded.destination, "
+                        "ciphertext = excluded.ciphertext, "
+                        "updated_at = excluded.updated_at",
+                        (
+                            account_id,
+                            slot,
+                            op.provider,
+                            op.destination,
+                            prepared[slot],
+                            _now_iso(),
+                        ),
+                    )
+                else:  # remove
+                    self._conn.execute(
+                        "DELETE FROM account_credentials "
+                        "WHERE account_id = ? AND slot = ?",
+                        (account_id, slot),
+                    )
+            self._conn.execute(
+                "INSERT INTO account_settings (account_id, settings_json) "
+                "VALUES (?, ?) "
+                "ON CONFLICT(account_id) DO UPDATE SET "
+                "settings_json = excluded.settings_json",
+                (account_id, json.dumps(settings)),
+            )
+        return self.account_credential_status(account_id)
 
     def close(self) -> None:
         """Close the underlying connection. Safe to call more than once."""

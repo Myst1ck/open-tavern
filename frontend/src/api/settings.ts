@@ -293,6 +293,14 @@ export interface SettingsErrors {
   image?: string;
 }
 
+/** Validation options for slots whose key is synced to the account. */
+export interface ValidateSettingsOptions {
+  /** Text slot has a key saved server-side: a blank replacement keeps it. */
+  textSaved?: boolean;
+  /** Image slot has a key saved server-side: a blank replacement keeps it. */
+  imageSaved?: boolean;
+}
+
 const TEXT_PROVIDER_LABELS: Record<string, string> = {
   openai: "OpenAI",
   openrouter: "OpenRouter",
@@ -302,9 +310,14 @@ const TEXT_PROVIDER_LABELS: Record<string, string> = {
  * Validate a V2 settings draft. Returns per-section error messages (empty
  * object when valid). Local text/image providers require a valid base URL and
  * a model (optional API key); named providers require an API key (and a model
- * for image).
+ * for image) — unless the slot's key is synced-saved (`textSaved`/`imageSaved`),
+ * where a blank replacement field means "keep the saved key". The sync flags
+ * are ignored for local providers (their keys are always optional).
  */
-export function validateSettings(settings: TavernSettings): SettingsErrors {
+export function validateSettings(
+  settings: TavernSettings,
+  options: ValidateSettingsOptions = {},
+): SettingsErrors {
   const errors: SettingsErrors = {};
   const text = settings?.text;
   if (text) {
@@ -318,7 +331,7 @@ export function validateSettings(settings: TavernSettings): SettingsErrors {
         errors.text = "Local model is required.";
       }
     } else if (text.provider === "openai" || text.provider === "openrouter") {
-      if (!sanitizeAscii(text.apiKey)) {
+      if (!sanitizeAscii(text.apiKey) && !options.textSaved) {
         errors.text = `${TEXT_PROVIDER_LABELS[text.provider]} API key is required.`;
       }
     }
@@ -335,7 +348,7 @@ export function validateSettings(settings: TavernSettings): SettingsErrors {
         errors.image = "Image model is required.";
       }
     } else if (image.provider === "openai" || image.provider === "openrouter") {
-      if (!sanitizeAscii(image.apiKey)) {
+      if (!sanitizeAscii(image.apiKey) && !options.imageSaved) {
         errors.image = `${TEXT_PROVIDER_LABELS[image.provider]} image API key is required.`;
       } else if (!sanitizeAscii(image.model)) {
         errors.image = "Image model is required.";
@@ -343,4 +356,32 @@ export function validateSettings(settings: TavernSettings): SettingsErrors {
     }
   }
   return errors;
+}
+
+/**
+ * Drop per-section errors for sections identical to the saved baseline, so an
+ * unchanged save (e.g. theme-only) is not blocked by an unconfigured or
+ * locally missing credential. The exception: a named provider with no usable
+ * key — blank local field and nothing synced-saved — keeps its error even
+ * when unchanged, since saving would persist a config that cannot generate.
+ * Returns a new object; the input errors are never mutated.
+ */
+export function stripUnchangedSectionErrors(
+  errors: SettingsErrors,
+  draft: TavernSettings,
+  saved: TavernSettings,
+  options: ValidateSettingsOptions = {},
+): SettingsErrors {
+  const out: SettingsErrors = { ...errors };
+  const textKeyMissing =
+    (draft.text.provider === "openai" || draft.text.provider === "openrouter") &&
+    sanitizeAscii(draft.text.apiKey) === "" &&
+    !options.textSaved;
+  const imageKeyMissing =
+    (draft.image.provider === "openai" || draft.image.provider === "openrouter") &&
+    sanitizeAscii(draft.image.apiKey) === "" &&
+    !options.imageSaved;
+  if (draft.text === saved.text && !textKeyMissing) delete out.text;
+  if (draft.image === saved.image && !imageKeyMissing) delete out.image;
+  return out;
 }
